@@ -19,6 +19,8 @@ package controllers
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -209,7 +211,9 @@ func GetNodeSelectorForDRADriver(dc *sriovnetworkv1.SriovOperatorConfig) map[str
 }
 
 // renderPluginDaemonObjs is shared by deployment and cleanup so both use the same inventory.
-func renderPluginDaemonObjs(dc *sriovnetworkv1.SriovOperatorConfig,
+func renderPluginDaemonObjs(ctx context.Context,
+	client k8sclient.Client,
+	dc *sriovnetworkv1.SriovOperatorConfig,
 	featureGate featuregate.FeatureGate, renderFn renderManifestFunc) ([]*uns.Unstructured, error) {
 	data := render.MakeRenderData()
 	data.Data["Namespace"] = vars.Namespace
@@ -221,6 +225,24 @@ func renderPluginDaemonObjs(dc *sriovnetworkv1.SriovOperatorConfig,
 	data.Data["NodeSelectorField"] = GetNodeSelectorForDevicePlugin(dc)
 	data.Data["UseCDI"] = dc.Spec.UseCDI
 	data.Data["BlockDevicePluginUntilConfigured"] = featureGate.IsEnabled(constants.BlockDevicePluginUntilConfiguredFeatureGate)
+
+	// Hash the device-plugin ConfigMap data and embed it as a pod template
+	// annotation so the daemonset rolls when the config changes.
+	// See cluster-network-operator pkg/network/ovn_kubernetes.go renderOVNKubernetes().
+	cm := &corev1.ConfigMap{}
+	if err := client.Get(ctx, types.NamespacedName{Namespace: vars.Namespace, Name: constants.ConfigMapName}, cm); err != nil {
+		if errors.IsNotFound(err) {
+			data.Data["DevicePluginConfigHash"] = ""
+		} else {
+			return nil, fmt.Errorf("failed to read device-plugin ConfigMap for hashing: %w", err)
+		}
+	} else {
+		raw, _ := json.Marshal(cm.Data)
+		h := sha256.New()
+		h.Write(raw)
+		data.Data["DevicePluginConfigHash"] = hex.EncodeToString(h.Sum(nil))
+	}
+
 	return renderDsForCR(constants.PluginPath, &data, renderFn)
 }
 
@@ -234,7 +256,7 @@ func syncPluginDaemonObjs(ctx context.Context,
 	logger := log.Log.WithName("syncPluginDaemonObjs")
 	logger.V(1).Info("Start to sync sriov daemons objects")
 
-	objs, err := renderPluginDaemonObjs(dc, featureGate, renderFn)
+	objs, err := renderPluginDaemonObjs(ctx, client, dc, featureGate, renderFn)
 	if err != nil {
 		logger.Error(err, "Fail to render SR-IoV manifests")
 		return err
@@ -397,7 +419,7 @@ func cleanupDRADriverObjs(ctx context.Context, client k8sclient.Client,
 // cleanupDevicePluginObjs removes the device plugin resources defined by the deployment manifests.
 func cleanupDevicePluginObjs(ctx context.Context, client k8sclient.Client,
 	dc *sriovnetworkv1.SriovOperatorConfig, featureGate featuregate.FeatureGate, renderFn renderManifestFunc) error {
-	objs, err := renderPluginDaemonObjs(dc, featureGate, renderFn)
+	objs, err := renderPluginDaemonObjs(ctx, client, dc, featureGate, renderFn)
 	if err != nil {
 		return err
 	}
