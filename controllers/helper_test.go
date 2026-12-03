@@ -123,7 +123,7 @@ var _ = Describe("Helper DRA", func() {
 			utilruntime.Must(resourceapi.AddToScheme(scheme))
 		})
 
-		It("deletes DRA driver DaemonSet, RBAC, ServiceAccount, and base DeviceClass when present", func() {
+		It("deletes DRA runtime resources and preserves installation-owned identities and grants", func() {
 			ownerReferences := providerOwnerReferences("SriovOperatorConfig")
 			ds := &appsv1.DaemonSet{
 				ObjectMeta: metav1.ObjectMeta{
@@ -164,13 +164,13 @@ var _ = Describe("Helper DRA", func() {
 			Expect(cleanupDRADriverObjs(ctx, client, &sriovnetworkv1.SriovOperatorConfig{}, testRenderManifests)).To(Succeed())
 
 			Expect(client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: consts.DRADriverDaemonSetName}, &appsv1.DaemonSet{})).To(MatchError(ContainSubstring("not found")))
-			Expect(client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: consts.DRADriverServiceAccountName}, &corev1.ServiceAccount{})).To(MatchError(ContainSubstring("not found")))
-			Expect(client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: consts.DRADriverPodAccessRoleName}, &rbacv1.Role{})).To(MatchError(ContainSubstring("not found")))
-			Expect(client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: consts.DRADriverPodAccessRoleBindingName}, &rbacv1.RoleBinding{})).To(MatchError(ContainSubstring("not found")))
-			Expect(client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: consts.DRADriverSCCRoleName}, &rbacv1.Role{})).To(MatchError(ContainSubstring("not found")))
-			Expect(client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: consts.DRADriverSCCRoleBindingName}, &rbacv1.RoleBinding{})).To(MatchError(ContainSubstring("not found")))
-			Expect(client.Get(ctx, types.NamespacedName{Name: consts.DRADriverClusterRBACName}, &rbacv1.ClusterRole{})).To(MatchError(ContainSubstring("not found")))
-			Expect(client.Get(ctx, types.NamespacedName{Name: consts.DRADriverClusterRBACName}, &rbacv1.ClusterRoleBinding{})).To(MatchError(ContainSubstring("not found")))
+			Expect(client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: consts.DRADriverServiceAccountName}, &corev1.ServiceAccount{})).To(Succeed())
+			Expect(client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: consts.DRADriverPodAccessRoleName}, &rbacv1.Role{})).To(Succeed())
+			Expect(client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: consts.DRADriverPodAccessRoleBindingName}, &rbacv1.RoleBinding{})).To(Succeed())
+			Expect(client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: consts.DRADriverSCCRoleName}, &rbacv1.Role{})).To(Succeed())
+			Expect(client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: consts.DRADriverSCCRoleBindingName}, &rbacv1.RoleBinding{})).To(Succeed())
+			Expect(client.Get(ctx, types.NamespacedName{Name: consts.DRADriverClusterRBACName}, &rbacv1.ClusterRole{})).To(Succeed())
+			Expect(client.Get(ctx, types.NamespacedName{Name: consts.DRADriverClusterRBACName}, &rbacv1.ClusterRoleBinding{})).To(Succeed())
 			Expect(client.Get(ctx, types.NamespacedName{Name: consts.DRADriverBaseDeviceClassName}, dc)).To(MatchError(ContainSubstring("not found")))
 		})
 
@@ -221,7 +221,7 @@ var _ = Describe("Helper DRA", func() {
 			utilruntime.Must(rbacv1.AddToScheme(scheme))
 		})
 
-		It("deletes device plugin DaemonSet, RBAC, and ServiceAccount when present", func() {
+		It("deletes the device plugin DaemonSet and preserves installation-owned RBAC and ServiceAccount", func() {
 			ownerReferences := providerOwnerReferences("SriovOperatorConfig")
 			ds := &appsv1.DaemonSet{
 				ObjectMeta: metav1.ObjectMeta{Name: devicePluginDaemonSetName, Namespace: testNamespace, OwnerReferences: ownerReferences},
@@ -248,11 +248,11 @@ var _ = Describe("Helper DRA", func() {
 			Expect(cleanupDevicePluginObjs(ctx, client, &sriovnetworkv1.SriovOperatorConfig{}, featuregate.New(), testRenderManifests)).To(Succeed())
 
 			Expect(client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: devicePluginDaemonSetName}, &appsv1.DaemonSet{})).To(MatchError(ContainSubstring("not found")))
-			Expect(client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: devicePluginServiceAccountName}, &corev1.ServiceAccount{})).To(MatchError(ContainSubstring("not found")))
-			Expect(client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: devicePluginSCCRoleName}, &rbacv1.Role{})).To(MatchError(ContainSubstring("not found")))
-			Expect(client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: devicePluginSCCRoleBindingName}, &rbacv1.RoleBinding{})).To(MatchError(ContainSubstring("not found")))
-			Expect(client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: devicePluginPodAccessRoleName}, &rbacv1.Role{})).To(MatchError(ContainSubstring("not found")))
-			Expect(client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: devicePluginPodAccessRoleBindingName}, &rbacv1.RoleBinding{})).To(MatchError(ContainSubstring("not found")))
+			Expect(client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: devicePluginServiceAccountName}, &corev1.ServiceAccount{})).To(Succeed())
+			Expect(client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: devicePluginSCCRoleName}, &rbacv1.Role{})).To(Succeed())
+			Expect(client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: devicePluginSCCRoleBindingName}, &rbacv1.RoleBinding{})).To(Succeed())
+			Expect(client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: devicePluginPodAccessRoleName}, &rbacv1.Role{})).To(Succeed())
+			Expect(client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: devicePluginPodAccessRoleBindingName}, &rbacv1.RoleBinding{})).To(Succeed())
 		})
 
 		It("succeeds when device plugin objects do not exist", func() {
@@ -333,8 +333,7 @@ var _ = Describe("Helper DRA", func() {
 			Expect(cleanupProviderObjs(ctx, client, objs)).To(Succeed())
 			Expect(deletedKinds[0]).To(Equal(consts.DaemonSet))
 			Expect(deletedKinds).To(ConsistOf([]string{
-				consts.DaemonSet, clusterRoleBindingResourceName, consts.RoleBinding, consts.RoleBinding,
-				clusterRoleResourceName, consts.Role, consts.Role, consts.ServiceAccount, deviceClassResourceName,
+				consts.DaemonSet, deviceClassResourceName,
 			}))
 		})
 
