@@ -356,7 +356,9 @@ func deleteAndWait(ctx context.Context, obj runtimeclient.Object, opts ...runtim
 // deletePodSync deletes the pod gracefully: a forced deletion removes the object without
 // waiting for the kubelet, which would release its claims while the container may still run.
 func deletePodSync(ctx context.Context, namespace, name string) {
-	deleteAndWait(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}})
+	// The test pods have a zero termination grace period, which also means a forced deletion.
+	deleteAndWait(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}},
+		runtimeclient.GracePeriodSeconds(1))
 }
 
 func deleteClaimSync(ctx context.Context, namespace, name string) {
@@ -585,7 +587,21 @@ func expectDRAPodUnschedulable(ctx context.Context, podName, claimName string) {
 // ResourceClaims / ResourceClaimTemplates => a second policy is created and deleted
 // while DRA stays active => VFIO extended-resource consumer => drain on policy
 // deletion => disable and clean up).
-var _ = Describe("[sriov] DRA", Ordered, func() {
+// The operator specs run again with the DRA driver. The DRA specs are in the same block
+// so that they run last: they switch the resource provider themselves.
+var _ = Describe("[sriov]", func() {
+	Describe("operator with DRA", Ordered, func() {
+		BeforeAll(enableDRA)
+		sriovOperatorSpecs()
+	})
+	Describe("operator with DRA", Ordered, func() {
+		BeforeAll(enableDRA)
+		policyConfigurationSpecs()
+	})
+	Describe("DRA", Ordered, draDriverSpecs)
+})
+
+var draDriverSpecs = func() {
 	var (
 		node             string
 		nic              *sriovv1.InterfaceExt
@@ -1441,4 +1457,4 @@ var _ = Describe("[sriov] DRA", Ordered, func() {
 			g.Expect(qty.Value()).To(BeNumerically("==", initialVFs))
 		}).WithTimeout(waitingTime).WithPolling(5 * time.Second).Should(Succeed())
 	})
-})
+}
