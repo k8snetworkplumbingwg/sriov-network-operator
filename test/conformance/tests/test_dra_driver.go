@@ -2,6 +2,7 @@ package tests
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
@@ -26,6 +28,7 @@ import (
 
 	sriovdrav1alpha1 "github.com/k8snetworkplumbingwg/dra-driver-sriov/pkg/api/sriovdra/v1alpha1"
 	configapi "github.com/k8snetworkplumbingwg/dra-driver-sriov/pkg/api/virtualfunction/v1alpha1"
+	nadv1 "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/apis/k8s.cni.cncf.io/v1"
 
 	sriovv1 "github.com/k8snetworkplumbingwg/sriov-network-operator/api/v1"
 	"github.com/k8snetworkplumbingwg/sriov-network-operator/pkg/consts"
@@ -549,6 +552,82 @@ var _ = Describe("[sriov] DRA", Ordered, func() {
 			Expect(count).To(Equal(before),
 				"ResourceSlice devices changed on %s", nodeName)
 		}
+	})
+
+	It("should report the DRA VF PCI address in Multus network-status", func(ctx SpecContext) {
+		const interfaceName = "sriov0"
+		// The explicit claim supplies the VF, so prevent the injector from adding a second resource request.
+		DeferCleanup(setSriovOperatorSpecFlag(operatorNetworkInjectorFlag, false))
+		Eventually(ctx, func() bool {
+			err := clients.Get(ctx, runtimeclient.ObjectKey{Name: consts.InjectorWebHookName}, &admissionv1.MutatingWebhookConfiguration{})
+			return errors.IsNotFound(err)
+		}).WithTimeout(waitingTime).WithPolling(time.Second).Should(BeTrue())
+
+		net := &sriovv1.SriovNetwork{
+			ObjectMeta: metav1.ObjectMeta{GenerateName: "test-dra-net-", Namespace: operatorNamespace},
+			Spec: sriovv1.SriovNetworkSpec{
+				ResourceName:     draResourceName,
+				NetworkNamespace: namespaces.Test,
+			},
+		}
+		Expect(clients.Create(ctx, net)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) {
+			Expect(clients.Delete(ctx, net)).To(Succeed())
+		})
+		assertCondition(net, sriovv1.ConditionReady, metav1.ConditionTrue)
+
+		claimTemplate := &resourceapi.ResourceClaimTemplate{
+			ObjectMeta: metav1.ObjectMeta{GenerateName: "dra-net-", Namespace: namespaces.Test},
+			Spec: resourceapi.ResourceClaimTemplateSpec{
+				Spec: resourceapi.ResourceClaimSpec{
+					Devices: resourceapi.DeviceClaim{
+						Requests: []resourceapi.DeviceRequest{{
+							Name: "vf",
+							Exactly: &resourceapi.ExactDeviceRequest{
+								DeviceClassName: deviceClassName,
+								AllocationMode:  resourceapi.DeviceAllocationModeExactCount,
+								Count:           1,
+							},
+						}},
+					},
+				},
+			},
+		}
+		Expect(clients.Create(ctx, claimTemplate)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) {
+			Expect(clients.Delete(ctx, claimTemplate)).To(Succeed())
+		})
+
+		consumer := pod.RedefineWithNodeSelector(pod.DefineWithNetworks([]string{net.Name + "@" + interfaceName}), node)
+		consumer.Spec.ResourceClaims = []corev1.PodResourceClaim{{
+			Name: "vf", ResourceClaimTemplateName: ptr.To(claimTemplate.Name),
+		}}
+		consumer.Spec.Containers[0].Resources.Claims = []corev1.ResourceClaim{{Name: "vf"}}
+		Expect(clients.Create(ctx, consumer)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) {
+			Expect(clients.Delete(ctx, consumer)).To(Succeed())
+			Eventually(ctx, func() bool {
+				return errors.IsNotFound(clients.Get(ctx, runtimeclient.ObjectKeyFromObject(consumer), &corev1.Pod{}))
+			}).WithTimeout(waitingTime).WithPolling(time.Second).Should(BeTrue())
+		})
+
+		pf := getInterfaceFromNodeStateByPciAddress(node, nic.PciAddress)
+		Eventually(ctx, func(g Gomega) {
+			g.Expect(clients.Get(ctx, runtimeclient.ObjectKeyFromObject(consumer), consumer)).To(Succeed())
+			g.Expect(pod.AssertContainerReady(*consumer, consumer.Spec.Containers[0].Name)).To(Succeed())
+			var status []nadv1.NetworkStatus
+			g.Expect(json.Unmarshal([]byte(consumer.Annotations[nadv1.NetworkStatusAnnot]), &status)).To(Succeed())
+			var attachment nadv1.NetworkStatus
+			g.Expect(status).To(ContainElement(And(
+				HaveField("Name", net.Spec.NetworkNamespace+"/"+net.Name),
+				HaveField("Interface", interfaceName),
+			), &attachment))
+			g.Expect(attachment.DeviceInfo).NotTo(BeNil())
+			g.Expect(attachment.DeviceInfo.Pci).NotTo(BeNil())
+			pciAddress := attachment.DeviceInfo.Pci.PciAddress
+			g.Expect(pciAddress).NotTo(BeEmpty())
+			g.Expect(pf.VFs).To(ContainElement(HaveField("PciAddress", pciAddress)))
+		}).WithTimeout(waitingTime).WithPolling(time.Second).Should(Succeed())
 	})
 
 	It("should expose VFIO device nodes to an unprivileged extended-resource consumer", func(ctx SpecContext) {
