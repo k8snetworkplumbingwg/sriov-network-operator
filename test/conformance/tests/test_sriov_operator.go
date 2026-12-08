@@ -51,7 +51,10 @@ const (
 	ipamIpv4                    = `{"type": "host-local","ranges": [[{"subnet": "1.1.1.0/24"}]],"dataDir": "/run/my-orchestrator/container-ipam-state"}`
 )
 
-var _ = Describe("[sriov] operator", Ordered, func() {
+var _ = Describe("[sriov] operator", Ordered, sriovOperatorSpecs)
+
+// sriovOperatorSpecs also runs with the DRA driver, see test_dra_driver.go.
+var sriovOperatorSpecs = func() {
 	BeforeAll(func() {
 		if platformType != consts.Baremetal {
 			Skip("Operator is not supported on non-baremetal platforms")
@@ -102,11 +105,7 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 				By("Using device " + sriovDevice.Name + " on node " + node)
 
 				Eventually(func() int64 {
-					testedNode, err := clients.CoreV1Interface.Nodes().Get(context.Background(), node, metav1.GetOptions{})
-					Expect(err).ToNot(HaveOccurred())
-					resNum := testedNode.Status.Allocatable[corev1.ResourceName("openshift.io/"+resourceName)]
-					allocatable, _ := resNum.AsInt64()
-					return allocatable
+					return sriovResourceCount(node, resourceName)
 				}, 10*time.Minute, time.Second).Should(Equal(int64(numVfs)))
 			}
 		})
@@ -398,11 +397,7 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 
 			BeforeEach(func() {
 				Eventually(func() int64 {
-					testedNode, err := clients.CoreV1Interface.Nodes().Get(context.Background(), node, metav1.GetOptions{})
-					Expect(err).ToNot(HaveOccurred())
-					resNum := testedNode.Status.Allocatable[corev1.ResourceName("openshift.io/"+resourceName)]
-					allocatable, _ := resNum.AsInt64()
-					return allocatable
+					return sriovResourceCount(node, resourceName)
 				}, 3*time.Minute, time.Second).Should(Equal(int64(numVfs)))
 
 				hostNetPod = pod.DefineWithHostNetwork(node)
@@ -815,6 +810,7 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 		Context("Virtual Functions", func() {
 			// 21396
 			It("should release the VFs once the pod deleted and same VFs can be used by the new created pods", func() {
+				skipIfDRA("expects the scheduling event of the device plugin path; the [sriov] DRA specs cover capacity limits and release")
 				if discovery.Enabled() {
 					Skip("Virtual functions allocation test consumes all the available vfs, not suitable for discovery mode")
 					// TODO Split this so we check the allocation / unallocation but with a limited number of
@@ -998,11 +994,7 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 
 				By("waiting for the resources to be available")
 				Eventually(func() int64 {
-					testedNode, err := clients.CoreV1Interface.Nodes().Get(context.Background(), node, metav1.GetOptions{})
-					Expect(err).ToNot(HaveOccurred())
-					resNum := testedNode.Status.Allocatable[corev1.ResourceName("openshift.io/"+resourceName)]
-					allocatable, _ := resNum.AsInt64()
-					return allocatable
+					return sriovResourceCount(node, resourceName)
 				}, 10*time.Minute, time.Second).Should(Equal(int64(numVfs)))
 
 				By("creating a network object")
@@ -1106,6 +1098,10 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 			var intf *sriovv1.InterfaceExt
 			var err error
 
+			BeforeEach(func() {
+				skipIfDRA("needVhostNet is not rendered into the DRA resource configuration")
+			})
+
 			execute.BeforeAll(func() {
 				if discovery.Enabled() {
 					node, resourceName, numVfs, intf, err = discovery.DiscoveredResources(clients,
@@ -1171,11 +1167,7 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 					WaitForSRIOVStable()
 					By("waiting for the resources to be available")
 					Eventually(func() int64 {
-						testedNode, err := clients.CoreV1Interface.Nodes().Get(context.Background(), node, metav1.GetOptions{})
-						Expect(err).ToNot(HaveOccurred())
-						resNum := testedNode.Status.Allocatable[corev1.ResourceName("openshift.io/"+resourceName)]
-						allocatable, _ := resNum.AsInt64()
-						return allocatable
+						return sriovResourceCount(node, resourceName)
 					}, 10*time.Minute, time.Second).Should(Equal(int64(5)))
 				}
 
@@ -1285,11 +1277,7 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 
 				WaitForSRIOVStable()
 				Eventually(func() int64 {
-					testedNode, err := clients.CoreV1Interface.Nodes().Get(context.Background(), node, metav1.GetOptions{})
-					Expect(err).ToNot(HaveOccurred())
-					resNum := testedNode.Status.Allocatable[corev1.ResourceName("openshift.io/"+resourceName)]
-					allocatable, _ := resNum.AsInt64()
-					return allocatable
+					return sriovResourceCount(node, resourceName)
 				}, 2*time.Minute, time.Second).Should(Equal(int64(numVfs)))
 
 				By("cleaning the manual sriov created")
@@ -1314,11 +1302,7 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 
 				WaitForSRIOVStable()
 				Eventually(func() int64 {
-					testedNode, err := clients.CoreV1Interface.Nodes().Get(context.Background(), node, metav1.GetOptions{})
-					Expect(err).ToNot(HaveOccurred())
-					resNum := testedNode.Status.Allocatable[corev1.ResourceName("openshift.io/"+resourceName)]
-					allocatable, _ := resNum.AsInt64()
-					return allocatable
+					return sriovResourceCount(node, resourceName)
 				}, 3*time.Minute, time.Second).Should(Equal(int64(numVfs)))
 
 				By("validate the pf info exist on host")
@@ -1332,11 +1316,7 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 				WaitForSRIOVStable()
 
 				Eventually(func() int64 {
-					testedNode, err := clients.CoreV1Interface.Nodes().Get(context.Background(), node, metav1.GetOptions{})
-					Expect(err).ToNot(HaveOccurred())
-					resNum := testedNode.Status.Allocatable[corev1.ResourceName("openshift.io/"+resourceName)]
-					allocatable, _ := resNum.AsInt64()
-					return allocatable
+					return sriovResourceCount(node, resourceName)
 				}, 2*time.Minute, time.Second).Should(Equal(int64(0)))
 
 				By("checking the virtual functions are still on the host")
@@ -1366,11 +1346,7 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 
 				WaitForSRIOVStable()
 				Eventually(func() int64 {
-					testedNode, err := clients.CoreV1Interface.Nodes().Get(context.Background(), node, metav1.GetOptions{})
-					Expect(err).ToNot(HaveOccurred())
-					resNum := testedNode.Status.Allocatable[corev1.ResourceName("openshift.io/"+resourceName)]
-					allocatable, _ := resNum.AsInt64()
-					return allocatable
+					return sriovResourceCount(node, resourceName)
 				}, 3*time.Minute, time.Second).Should(Equal(int64(numVfs)))
 
 				By("deleting the policy")
@@ -1379,11 +1355,7 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 				WaitForSRIOVStable()
 
 				Eventually(func() int64 {
-					testedNode, err := clients.CoreV1Interface.Nodes().Get(context.Background(), node, metav1.GetOptions{})
-					Expect(err).ToNot(HaveOccurred())
-					resNum := testedNode.Status.Allocatable[corev1.ResourceName("openshift.io/"+resourceName)]
-					allocatable, _ := resNum.AsInt64()
-					return allocatable
+					return sriovResourceCount(node, resourceName)
 				}, 3*time.Minute, time.Second).Should(Equal(int64(0)))
 
 				By("checking the virtual functions don't exist anymore on the system")
@@ -1470,11 +1442,7 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 					WaitForSRIOVStable()
 					By("waiting for the resources to be available")
 					Eventually(func() int64 {
-						testedNode, err := clients.CoreV1Interface.Nodes().Get(context.Background(), node, metav1.GetOptions{})
-						Expect(err).ToNot(HaveOccurred())
-						resNum := testedNode.Status.Allocatable[corev1.ResourceName("openshift.io/"+resourceName)]
-						allocatable, _ := resNum.AsInt64()
-						return allocatable
+						return sriovResourceCount(node, resourceName)
 					}, 10*time.Minute, time.Second).Should(Equal(int64(5)))
 				}
 
@@ -1677,7 +1645,7 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 			})
 		})
 	})
-})
+}
 
 func getDriver(ethtoolstdout string) string {
 	lines := strings.Split(ethtoolstdout, "\n")
@@ -1911,11 +1879,7 @@ func createSriovPolicy(sriovDevice string, testNode string, numVfs int, resource
 	WaitForSRIOVStable()
 
 	Eventually(func() int64 {
-		testedNode, err := clients.CoreV1Interface.Nodes().Get(context.Background(), testNode, metav1.GetOptions{})
-		Expect(err).ToNot(HaveOccurred())
-		resNum := testedNode.Status.Allocatable[corev1.ResourceName("openshift.io/"+resourceName)]
-		capacity, _ := resNum.AsInt64()
-		return capacity
+		return sriovResourceCount(testNode, resourceName)
 	}, 10*time.Minute, time.Second).Should(Equal(int64(numVfs)))
 }
 
