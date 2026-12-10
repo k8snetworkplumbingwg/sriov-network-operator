@@ -58,7 +58,11 @@ type VfGroup struct {
 	// when a pod allocates a VF. A change therefore requires evicting pods
 	// that already hold VFs of the affected resource (partial node drain),
 	// in addition to restarting the device plugin.
-	ExcludeTopology bool `json:"excludeTopology,omitempty"`
+	// A nil value in an applied PF status record written before this field
+	// existed means the value in effect is unknown: treat it as matching
+	// the desired value and backfill the record instead of draining.
+	// +optional
+	ExcludeTopology *bool `json:"excludeTopology,omitempty"`
 }
 
 type InterfaceExt struct {

@@ -7,6 +7,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"go.uber.org/mock/gomock"
+	"k8s.io/utils/ptr"
 
 	sriovnetworkv1 "github.com/k8snetworkplumbingwg/sriov-network-operator/api/v1"
 	"github.com/k8snetworkplumbingwg/sriov-network-operator/pkg/consts"
@@ -1180,7 +1181,7 @@ var _ = Describe("Generic plugin", func() {
 					PolicyName:      "policy-1",
 					ResourceName:    "resource-1",
 					VfRange:         "0-0",
-					ExcludeTopology: excludeTopology,
+					ExcludeTopology: ptr.To(excludeTopology),
 				}},
 			}}
 		}
@@ -1223,7 +1224,7 @@ var _ = Describe("Generic plugin", func() {
 				PciAddress: "0000:00:00.0",
 				VfGroups: []sriovnetworkv1.VfGroup{{
 					ResourceName:    "resource-1",
-					ExcludeTopology: excludeTopology,
+					ExcludeTopology: ptr.To(excludeTopology),
 				}},
 			}
 		}
@@ -1257,7 +1258,7 @@ var _ = Describe("Generic plugin", func() {
 				PciAddress: "0000:00:00.0",
 				VfGroups: []sriovnetworkv1.VfGroup{{
 					ResourceName:    "other-resource",
-					ExcludeTopology: false,
+					ExcludeTopology: ptr.To(false),
 				}},
 			}, true, nil).AnyTimes()
 			needDrain, needReboot, err := genericPlugin.OnNodeStateChange(nodeState(true))
@@ -1266,10 +1267,48 @@ var _ = Describe("Generic plugin", func() {
 			Expect(needDrain).To(BeFalse())
 		})
 
-		It("should not drain when LoadPfsStatus fails", func() {
+		It("should return an error when LoadPfsStatus fails", func() {
 			hostHelper.EXPECT().LoadPfsStatus("0000:00:00.0").Return(nil, false, fmt.Errorf("read error")).AnyTimes()
 			needDrain, needReboot, err := genericPlugin.OnNodeStateChange(nodeState(true))
+			Expect(err).To(MatchError(ContainSubstring("read error")))
+			Expect(needReboot).To(BeFalse())
+			Expect(needDrain).To(BeFalse())
+		})
+
+		It("should not drain and backfill when the applied record predates the field (legacy)", func() {
+			legacyStatus := &sriovnetworkv1.Interface{
+				PciAddress: "0000:00:00.0",
+				VfGroups: []sriovnetworkv1.VfGroup{{
+					ResourceName:    "resource-1",
+					ExcludeTopology: nil,
+				}},
+			}
+			hostHelper.EXPECT().LoadPfsStatus("0000:00:00.0").Return(legacyStatus, true, nil).AnyTimes()
+			hostHelper.EXPECT().SaveLastPfAppliedStatus(gomock.Any()).DoAndReturn(
+				func(pfInfo *sriovnetworkv1.Interface) error {
+					Expect(pfInfo.VfGroups).To(HaveLen(1))
+					Expect(pfInfo.VfGroups[0].ExcludeTopology).ToNot(BeNil())
+					Expect(*pfInfo.VfGroups[0].ExcludeTopology).To(BeTrue())
+					return nil
+				}).Times(1)
+			needDrain, needReboot, err := genericPlugin.OnNodeStateChange(nodeState(true))
 			Expect(err).ToNot(HaveOccurred())
+			Expect(needReboot).To(BeFalse())
+			Expect(needDrain).To(BeFalse())
+		})
+
+		It("should return an error when the legacy backfill save fails", func() {
+			legacyStatus := &sriovnetworkv1.Interface{
+				PciAddress: "0000:00:00.0",
+				VfGroups: []sriovnetworkv1.VfGroup{{
+					ResourceName:    "resource-1",
+					ExcludeTopology: nil,
+				}},
+			}
+			hostHelper.EXPECT().LoadPfsStatus("0000:00:00.0").Return(legacyStatus, true, nil).AnyTimes()
+			hostHelper.EXPECT().SaveLastPfAppliedStatus(gomock.Any()).Return(fmt.Errorf("write error")).Times(1)
+			needDrain, needReboot, err := genericPlugin.OnNodeStateChange(nodeState(true))
+			Expect(err).To(MatchError(ContainSubstring("write error")))
 			Expect(needReboot).To(BeFalse())
 			Expect(needDrain).To(BeFalse())
 		})

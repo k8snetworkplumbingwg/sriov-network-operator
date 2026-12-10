@@ -559,6 +559,7 @@ func (p *SriovNetworkNodePolicy) generatePfNameVfGroup(iface *InterfaceExt) (*Vf
 		rngStart, rngEnd = 0, p.Spec.NumVfs-1
 	}
 	rng := strconv.Itoa(rngStart) + "-" + strconv.Itoa(rngEnd)
+	excludeTopology := p.Spec.ExcludeTopology
 	return &VfGroup{
 		ResourceName:    p.Spec.ResourceName,
 		DeviceType:      p.Spec.DeviceType,
@@ -567,7 +568,7 @@ func (p *SriovNetworkNodePolicy) generatePfNameVfGroup(iface *InterfaceExt) (*Vf
 		Mtu:             p.Spec.Mtu,
 		IsRdma:          p.Spec.IsRdma,
 		VdpaType:        p.Spec.VdpaType,
-		ExcludeTopology: p.Spec.ExcludeTopology,
+		ExcludeTopology: &excludeTopology,
 	}, nil
 }
 
