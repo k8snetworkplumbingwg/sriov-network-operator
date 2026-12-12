@@ -18,6 +18,36 @@ func policyResourceValidator(draEnabled bool) *v1.PolicyResourceValidator {
 }
 
 var _ = Describe("PolicyResourceValidator", func() {
+	It("accepts repeated declarations and rejects conflicting namespaces across disjoint nodes", func() {
+		validator := policyResourceValidator(true)
+		for _, name := range []string{"one", "two"} {
+			p := &v1.SriovNetworkNodePolicy{ObjectMeta: metav1.ObjectMeta{Name: name},
+				Spec: v1.SriovNetworkNodePolicySpec{ResourceName: "rail", NodeSelector: map[string]string{"kubernetes.io/hostname": name},
+					NetworkAttachmentDefinitionRef: &v1.NetworkAttachmentDefinitionReference{Name: "rail-net"}}}
+			Expect(validator.Add(p)).To(Succeed())
+		}
+		ref, sources, err := validator.NetworkAttachmentMapping("rail")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ref.Name).To(Equal("rail-net"))
+		Expect(sources).To(Equal([]string{"one", "two"}))
+		conflicting := &v1.SriovNetworkNodePolicy{ObjectMeta: metav1.ObjectMeta{Name: "three"},
+			Spec: v1.SriovNetworkNodePolicySpec{ResourceName: "rail",
+				NetworkAttachmentDefinitionRef: &v1.NetworkAttachmentDefinitionReference{Name: "rail-net", Namespace: "fixed"}}}
+		Expect(validator.Add(conflicting)).To(MatchError(ContainSubstring("conflicting networkAttachmentDefinitionRef")))
+		for _, name := range []string{"one", "two", "three"} {
+			Expect(validator.Issue(name)).To(HaveOccurred())
+		}
+	})
+
+	DescribeTable("validates network attachment references", func(dra bool, name, namespace string) {
+		p := &v1.SriovNetworkNodePolicy{ObjectMeta: metav1.ObjectMeta{Name: "worker"},
+			Spec: v1.SriovNetworkNodePolicySpec{ResourceName: "rail",
+				NetworkAttachmentDefinitionRef: &v1.NetworkAttachmentDefinitionReference{Name: name, Namespace: namespace}}}
+		Expect(policyResourceValidator(dra).Add(p)).To(HaveOccurred())
+	}, Entry("missing name", true, "", "training"), Entry("invalid name", true, "bad_name", ""),
+		Entry("too long for a DRA attribute", true, strings.Repeat("a", 65), ""),
+		Entry("invalid namespace", true, "net", "bad.namespace"), Entry("device plugin mode", false, "net", ""))
+
 	DescribeTable("ignores the deprecated default policy while validating active policies", func(draEnabled bool) {
 		validator := policyResourceValidator(draEnabled)
 		deprecated := &v1.SriovNetworkNodePolicy{ObjectMeta: metav1.ObjectMeta{Name: consts.DefaultPolicyName}}

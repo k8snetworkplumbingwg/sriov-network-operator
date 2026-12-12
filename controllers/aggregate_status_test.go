@@ -6,11 +6,13 @@ import (
 	"errors"
 	"time"
 
+	sriovdrav1alpha1 "github.com/k8snetworkplumbingwg/dra-driver-sriov/pkg/api/sriovdra/v1alpha1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -180,6 +182,72 @@ var _ = Describe("Aggregate status", func() {
 		DeferCleanup(func() { vars.Namespace = previousNamespace; vars.ClusterType = previousClusterType })
 	})
 
+	It("observes publication, conflict and removal of an inherited network attachment mapping", func(ctx context.Context) {
+		config := testOperatorConfig()
+		config.Spec.FeatureGates = map[string]bool{constants.DynamicResourceAllocationFeatureGate: true}
+		source := &sriovnetworkv1.SriovNetworkNodePolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "rail-source", Namespace: vars.Namespace},
+			Spec:       sriovnetworkv1.SriovNetworkNodePolicySpec{ResourceName: "rail_a", NodeSelector: map[string]string{}},
+		}
+		peer := source.DeepCopy()
+		peer.Name = "rail-peer"
+		ref := &sriovnetworkv1.NetworkAttachmentDefinitionReference{Name: "rail-a-net", Namespace: "training"}
+		source.Spec.NetworkAttachmentDefinitionRef = ref
+		createAggregateObjects(config, source, peer)
+		publisher := &SriovNetworkNodePolicyReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		observer := &AggregateStatusReconciler{Client: k8sClient, StatusPatcher: status.NewPatcher(k8sClient, nil, k8sClient.Scheme(), "aggregate-mapping-test")}
+		syncAttrs := func() error {
+			list := &sriovnetworkv1.SriovNetworkNodePolicyList{}
+			Expect(k8sClient.List(ctx, list, client.InNamespace(vars.Namespace))).To(Succeed())
+			return publisher.syncDeviceAttributes(ctx, config, list)
+		}
+		observe := func(policy *sriovnetworkv1.SriovNetworkNodePolicy) *metav1.Condition {
+			_, err := observer.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: aggregateStatusSyncEventName}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
+			return meta.FindStatusCondition(policy.Status.Conditions, sriovnetworkv1.ConditionNetworkAttachmentMappingPublished)
+		}
+		Expect(observe(peer)).To(HaveField("Reason", sriovnetworkv1.ReasonMappingPendingPublication))
+		Expect(syncAttrs()).To(Succeed())
+		Expect(observe(source)).To(HaveField("Reason", sriovnetworkv1.ReasonMappingDeclared))
+		condition := observe(peer)
+		Expect(condition.Status).To(Equal(metav1.ConditionTrue))
+		Expect(condition.Reason).To(Equal(sriovnetworkv1.ReasonMappingInherited))
+		Expect(condition.Message).To(ContainSubstring(source.Name))
+		Expect(peer.Status.EffectiveNetworkAttachmentDefinitionRef).To(Equal(ref))
+		Expect(peer.Spec.NetworkAttachmentDefinitionRef).To(BeNil())
+
+		// Switch from a fixed namespace to claim-relative resolution. The old
+		// namespace must disappear from both the actual attributes and peer status.
+		source.Spec.NetworkAttachmentDefinitionRef.Namespace = ""
+		Expect(k8sClient.Update(ctx, source)).To(Succeed())
+		Expect(observe(peer)).To(HaveField("Reason", sriovnetworkv1.ReasonMappingPendingPublication))
+		Expect(syncAttrs()).To(Succeed())
+		Expect(observe(peer)).To(HaveField("Reason", sriovnetworkv1.ReasonMappingInherited))
+		Expect(peer.Status.EffectiveNetworkAttachmentDefinitionRef.Namespace).To(BeEmpty())
+		attrs := &sriovdrav1alpha1.DeviceAttributes{}
+		key := client.ObjectKey{Namespace: vars.Namespace, Name: "rail-a-attrs"}
+		Expect(k8sClient.Get(ctx, key, attrs)).To(Succeed())
+		Expect(attrs.Spec.Attributes).NotTo(HaveKey(constants.DRANetAttachDefNamespaceAttributeKey))
+		Expect(*attrs.Spec.Attributes[constants.DRANetAttachDefNameAttributeKey].StringValue).To(Equal("rail-a-net"))
+
+		peer.Spec.NetworkAttachmentDefinitionRef = &sriovnetworkv1.NetworkAttachmentDefinitionReference{Name: "other-net"}
+		Expect(k8sClient.Update(ctx, peer)).To(Succeed())
+		Expect(syncAttrs()).To(MatchError(ContainSubstring("conflicting networkAttachmentDefinitionRef")))
+		Expect(observe(source)).To(HaveField("Reason", sriovnetworkv1.ReasonMappingConflictingReferences))
+		Expect(source.Status.EffectiveNetworkAttachmentDefinitionRef).To(BeNil())
+		Expect(observe(peer)).To(HaveField("Reason", sriovnetworkv1.ReasonMappingConflictingReferences))
+
+		peer.Spec.NetworkAttachmentDefinitionRef = nil
+		Expect(k8sClient.Update(ctx, peer)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, source)).To(Succeed())
+		Expect(syncAttrs()).To(Succeed())
+		Expect(observe(peer)).To(BeNil())
+		Expect(peer.Status.EffectiveNetworkAttachmentDefinitionRef).To(BeNil())
+		Expect(k8sClient.Get(ctx, key, attrs)).To(Succeed())
+		Expect(attrs.Spec.Attributes).To(HaveLen(1))
+		Expect(attrs.Spec.Attributes[constants.DRAResourceNameAttributeKey].StringValue).NotTo(BeNil())
+	})
 	It("reports an operator-config read error as unknown while keeping the default policy ignored", func(ctx context.Context) {
 		scheme := runtime.NewScheme()
 		Expect(corev1.AddToScheme(scheme)).To(Succeed())
@@ -594,6 +662,7 @@ var _ = Describe("Aggregate status", func() {
 		kubernetesScheme := runtime.NewScheme()
 		Expect(corev1.AddToScheme(kubernetesScheme)).To(Succeed())
 		Expect(sriovnetworkv1.AddToScheme(kubernetesScheme)).To(Succeed())
+		Expect(sriovdrav1alpha1.AddToScheme(kubernetesScheme)).To(Succeed())
 		mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: kubernetesScheme, Metrics: server.Options{BindAddress: "0"}})
 		Expect(err).NotTo(HaveOccurred())
 		r := &AggregateStatusReconciler{Client: mgr.GetClient(),

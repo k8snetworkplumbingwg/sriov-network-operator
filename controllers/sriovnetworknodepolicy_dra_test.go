@@ -541,7 +541,7 @@ var _ = It("builds labeled device attributes for the extended resource", func() 
 	vars.Namespace = "sriov-network-operator"
 	vars.ResourcePrefix = "openshift.io"
 
-	cr := buildDeviceAttributesCR("intel-nic-attrs", "intel_nic")
+	cr := buildDeviceAttributesCR("intel-nic-attrs", "intel_nic", nil)
 
 	Expect(cr.Name).To(Equal("intel-nic-attrs"), "Name=%q Namespace=%q, want intel-nic-attrs / %s", cr.Name, cr.Namespace, vars.Namespace)
 	Expect(cr.Namespace).To(Equal(vars.Namespace), "Name=%q Namespace=%q, want intel-nic-attrs / %s", cr.Name, cr.Namespace, vars.Namespace)
@@ -1339,7 +1339,7 @@ var _ = Describe("SriovNetworkNodePolicyReconciler DRA", Ordered, func() {
 		})
 
 		It("syncDeviceAttributes adopts CR when operator managed label was removed", func() {
-			attr := buildDeviceAttributesCR("intel-nic-attrs", "intel_nic")
+			attr := buildDeviceAttributesCR("intel-nic-attrs", "intel_nic", nil)
 			attr.Labels = map[string]string{consts.DRAResourcePoolLabel: "intel-nic"}
 			attr.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(
 				&sriovnetworkv1.SriovOperatorConfig{ObjectMeta: metav1.ObjectMeta{Name: consts.DefaultConfigName, UID: "operator-owner"}},
@@ -1363,10 +1363,10 @@ var _ = Describe("SriovNetworkNodePolicyReconciler DRA", Ordered, func() {
 
 		It("syncDeviceAttributes restores controller owner reference when labels and spec already match", func() {
 			beforeEachDRA()
-			attr := buildDeviceAttributesCR("intel-nic-attrs", "intel_nic")
+			attr := buildDeviceAttributesCR("intel-nic-attrs", "intel_nic", nil)
 			attr.OwnerReferences = nil
 			Expect(r.Create(ctx, attr)).To(Succeed())
-			desired := buildDeviceAttributesCR("intel-nic-attrs", "intel_nic")
+			desired := buildDeviceAttributesCR("intel-nic-attrs", "intel_nic", nil)
 			Expect(controllerutil.SetControllerReference(dc, desired, scheme)).To(Succeed())
 			Expect(attr.Namespace).To(Equal(desired.Namespace))
 			Expect(attr.Spec).To(Equal(desired.Spec))
@@ -1601,7 +1601,7 @@ var _ = Describe("SriovNetworkNodePolicyReconciler DRA", Ordered, func() {
 					"node-role.kubernetes.io/worker": "",
 				},
 			}}
-			oldAttrs := buildDeviceAttributesCR("old-nic-attrs", "old_nic")
+			oldAttrs := buildDeviceAttributesCR("old-nic-attrs", "old_nic", nil)
 			oldPolicy := &sriovdrav1alpha1.SriovResourcePolicy{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      node.Name,
@@ -1723,12 +1723,12 @@ var _ = Describe("SriovNetworkNodePolicyReconciler DRA", Ordered, func() {
 
 		It("syncDeviceAttributes prunes obsolete names despite pool label drift", func() {
 			beforeEachDRA()
-			retained := buildDeviceAttributesCR("intel-nic-attrs", "intel_nic")
+			retained := buildDeviceAttributesCR("intel-nic-attrs", "intel_nic", nil)
 			retained.UID = "retained-attributes"
 			retained.Labels[consts.DRAResourcePoolLabel] = "wrong-pool"
-			obsolete := buildDeviceAttributesCR("zzz-attrs", "zzz")
+			obsolete := buildDeviceAttributesCR("zzz-attrs", "zzz", nil)
 			obsolete.Labels[consts.DRAResourcePoolLabel] = "intel-nic"
-			foreign := buildDeviceAttributesCR("user-attrs", "user")
+			foreign := buildDeviceAttributesCR("user-attrs", "user", nil)
 			foreign.Labels = map[string]string{consts.DRAResourcePoolLabel: "intel-nic"}
 			for _, attr := range []*sriovdrav1alpha1.DeviceAttributes{retained, obsolete, foreign} {
 				Expect(r.Create(ctx, attr)).To(Succeed())
