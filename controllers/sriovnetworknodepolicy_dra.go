@@ -51,23 +51,31 @@ type draPolicyResource struct {
 	resourceName    string
 	deviceClassName string
 	driver          string
+	networkRef      *sriovnetworkv1.NetworkAttachmentDefinitionReference
 }
 
-// validatedDRAPolicyResources returns a deterministic resource list only when
-// the entire policy set is compatible. All DRA sync paths use this validation.
+// validatedDRAPolicyResources groups compatible policies into one entry per resourceName,
+// sorted by name so reconciliation order is stable. The DeviceClass renderer uses the
+// pool's VF driver override and the DeviceAttributes renderer uses its resolved NAD.
 func validatedDRAPolicyResources(pl *sriovnetworkv1.SriovNetworkNodePolicyList) ([]draPolicyResource, error) {
-	resourceDrivers, err := sriovnetworkv1.PolicyResourceDrivers(pl.Items)
+	configs, err := sriovnetworkv1.PolicyDRAResources(pl.Items)
 	if err != nil {
 		return nil, err
 	}
-	names := make([]string, 0, len(resourceDrivers))
-	for name := range resourceDrivers {
+	names := make([]string, 0, len(configs))
+	for name := range configs {
 		names = append(names, name)
 	}
+	// Go map iteration order can vary. Sort resource names so each reconcile
+	// processes pools in the same order, including which failing pool it reports first.
 	sort.Strings(names)
 	resources := make([]draPolicyResource, 0, len(names))
 	for _, name := range names {
-		resources = append(resources, draPolicyResource{resourceName: name, deviceClassName: sriovnetworkv1.ResourceNameToDeviceClassName(name), driver: resourceDrivers[name]})
+		config := configs[name]
+		resources = append(resources, draPolicyResource{
+			resourceName: name, deviceClassName: sriovnetworkv1.ResourceNameToDeviceClassName(name),
+			driver: config.Driver, networkRef: config.NetworkAttachmentDefinitionRef,
+		})
 	}
 	return resources, nil
 }
@@ -292,9 +300,9 @@ func (r *SriovNetworkNodePolicyReconciler) syncDeviceAttributes(ctx context.Cont
 
 	desiredNames := make(map[string]struct{}, len(retainedPolicyResources))
 	for _, res := range retainedPolicyResources {
-		name := res.deviceClassName + "-attrs"
+		name := sriovnetworkv1.DeviceAttributesName(res.deviceClassName)
 		desiredNames[name] = struct{}{}
-		desired := buildDeviceAttributesCR(name, res.resourceName)
+		desired := buildDeviceAttributesCR(name, res.resourceName, res.networkRef)
 		if err := controllerutil.SetControllerReference(dc, desired, r.Scheme); err != nil {
 			logger.Error(err, "Failed to set controller reference on DeviceAttributes", "name", name)
 			return err
@@ -348,12 +356,25 @@ func (r *SriovNetworkNodePolicyReconciler) syncDeviceAttributes(ctx context.Cont
 	return nil
 }
 
-func buildDeviceAttributesCR(name, resourceName string) *sriovdrav1alpha1.DeviceAttributes {
+// buildDeviceAttributesCR renders the attributes the DRA driver advertises on VFs
+// in this pool. Multus uses the resource name to match the VF to a NAD. The optional
+// NAD attributes tell the driver which network to select during claim preparation.
+func buildDeviceAttributesCR(name, resourceName string, ref *sriovnetworkv1.NetworkAttachmentDefinitionReference) *sriovdrav1alpha1.DeviceAttributes {
 	deviceClassName := sriovnetworkv1.ResourceNameToDeviceClassName(resourceName)
 	// Use same extended resource name (prefix/resourceName) as device plugin for consistency
 	extendedName := buildExtendedResourceName(resourceName)
 	labels := maps.Clone(constants.DRAOperatorLabels)
 	labels[constants.DRAResourcePoolLabel] = deviceClassName
+	attributes := map[resourceapi.QualifiedName]resourceapi.DeviceAttribute{
+		constants.DRAResourceNameAttributeKey: {StringValue: &extendedName},
+	}
+	if ref != nil {
+		attributes[constants.DRANetAttachDefNameAttributeKey] = resourceapi.DeviceAttribute{StringValue: &ref.Name}
+		// Omitting this attribute makes the driver resolve the name in the claim's namespace.
+		if ref.Namespace != "" {
+			attributes[constants.DRANetAttachDefNamespaceAttributeKey] = resourceapi.DeviceAttribute{StringValue: &ref.Namespace}
+		}
+	}
 	return &sriovdrav1alpha1.DeviceAttributes{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -361,9 +382,7 @@ func buildDeviceAttributesCR(name, resourceName string) *sriovdrav1alpha1.Device
 			Labels:    labels,
 		},
 		Spec: sriovdrav1alpha1.DeviceAttributesSpec{
-			Attributes: map[resourceapi.QualifiedName]resourceapi.DeviceAttribute{
-				resourceapi.QualifiedName(constants.DRAResourceNameAttributeKey): {StringValue: &extendedName},
-			},
+			Attributes: attributes,
 		},
 	}
 }

@@ -70,6 +70,9 @@ const (
 	DRAResourcePoolLabel              = "sriovnetwork.openshift.io/resource-pool"
 	DRAResourceNameAttributeKey       = "k8s.cni.cncf.io/resourceName"
 
+	DRANetAttachDefNameAttributeKey      = DRADriverBaseDeviceClassName + "/netAttachDefName"
+	DRANetAttachDefNamespaceAttributeKey = DRADriverBaseDeviceClassName + "/netAttachDefNamespace"
+
 	DaemonPath                     = "./bindata/manifests/daemon"
 	DefaultPolicyName              = "default"
 	ConfigMapName                  = "device-plugin-config"

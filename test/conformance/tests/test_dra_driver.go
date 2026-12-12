@@ -387,7 +387,7 @@ var _ = Describe("[sriov] DRA", Ordered, func() {
 		By(fmt.Sprintf("Using device %s on node %s", nic.Name, node))
 
 		deviceClassName = sriovv1.ResourceNameToDeviceClassName(draResourceName)
-		deviceAttrsName = deviceClassName + "-attrs"
+		deviceAttrsName = sriovv1.DeviceAttributesName(deviceClassName)
 
 		// Enable DRA before creating a SriovNetworkNodePolicy. Nodes with no
 		// interfaces are unblocked, so the DRA driver leaves Init without a policy.

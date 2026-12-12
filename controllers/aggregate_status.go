@@ -6,8 +6,10 @@ import (
 	"sort"
 	"strings"
 
+	sriovdrav1alpha1 "github.com/k8snetworkplumbingwg/dra-driver-sriov/pkg/api/sriovdra/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -125,7 +127,9 @@ func (r *AggregateStatusReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 			result = aggregateBlocked(policy.Generation, sriovnetworkv1.ReasonConfigurationBlocked,
 				"configuration is blocked by a conflict between other policies: "+globalBlock.Error())
 		}
-		if err := applyAggregateStatus(ctx, r.StatusPatcher, policy, policy.Status.MatchedNodeCount, policy.Status.ReadyNodeCount, policy.Status.Conditions, result); err != nil {
+		// A sibling policy can change this policy's inherited NAD without changing its
+		// generation. Recompute publication alongside readiness for every pool member.
+		if err := r.applyPolicyStatus(ctx, config, resourceValidator, configErr, policy, result); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -162,6 +166,15 @@ func (r *AggregateStatusReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&sriovnetworkv1.SriovNetworkNodeState{}, syncRequests, builder.WithPredicates(predicate.Funcs{UpdateFunc: aggregateNodeStateChanged})).
 		Watches(&sriovnetworkv1.SriovOperatorConfig{}, syncRequests, builder.WithPredicates(predicate.Funcs{UpdateFunc: aggregateOperatorConfigChanged}))
 
+	// DeviceAttributes can appear, change, or disappear after the policies reconcile.
+	// Watch them so publication status follows the actual object between periodic resyncs.
+	// Device-plugin installations can start without this CRD.
+	gvk := sriovdrav1alpha1.GroupVersion.WithKind("DeviceAttributes")
+	if _, err := mgr.GetRESTMapper().RESTMapping(gvk.GroupKind(), gvk.Version); err == nil {
+		controller.Watches(&sriovdrav1alpha1.DeviceAttributes{}, syncRequests)
+	} else if !meta.IsNoMatchError(err) {
+		return err
+	}
 	return controller.Complete(r)
 }
 
@@ -224,6 +237,91 @@ func applyAggregateStatus(ctx context.Context, patcher status.Interface, obj cli
 		return nil
 	}
 	return patcher.ApplyStatus(ctx, obj, aggregateFields(result), []metav1.Condition{result.condition})
+}
+
+// applyPolicyStatus writes the effective NAD, its publication condition, and readiness
+// together. Server-side apply prunes previously owned fields omitted from the update.
+func (r *AggregateStatusReconciler) applyPolicyStatus(ctx context.Context, config *sriovnetworkv1.SriovOperatorConfig, validator *sriovnetworkv1.PolicyResourceValidator, configErr error, policy *sriovnetworkv1.SriovNetworkNodePolicy, result aggregateResult) error {
+	current := &policy.Status
+	ref, condition := r.mappingPublication(ctx, config, validator, configErr, policy)
+	previous := meta.FindStatusCondition(current.Conditions, sriovnetworkv1.ConditionNetworkAttachmentMappingPublished)
+	sameCondition := previous == nil && condition == nil
+	if previous != nil && condition != nil {
+		sameCondition = sriovnetworkv1.ConditionsEqual([]metav1.Condition{*previous}, []metav1.Condition{*condition})
+	}
+	if sameCondition && ptr.Equal(current.EffectiveNetworkAttachmentDefinitionRef, ref) &&
+		aggregateUnchanged(current.MatchedNodeCount, current.ReadyNodeCount, current.Conditions, result) {
+		return nil
+	}
+	fields := aggregateFields(result)
+	if ref != nil {
+		fields["effectiveNetworkAttachmentDefinitionRef"] = ref
+	}
+	conditions := []metav1.Condition{result.condition}
+	if condition != nil {
+		conditions = append(conditions, *condition)
+	}
+	return r.StatusPatcher.ApplyStatus(ctx, policy, fields, conditions)
+}
+
+// mappingPublication resolves the pool's NAD from policy declarations and checks whether
+// the operator has published it in DeviceAttributes. The driver checks the NAD itself
+// when it prepares a claim. A nil condition omits publication status for this policy.
+func (r *AggregateStatusReconciler) mappingPublication(ctx context.Context, config *sriovnetworkv1.SriovOperatorConfig, validator *sriovnetworkv1.PolicyResourceValidator, configErr error, policy *sriovnetworkv1.SriovNetworkNodePolicy) (*sriovnetworkv1.NetworkAttachmentDefinitionReference, *metav1.Condition) {
+	if policy.Namespace != vars.Namespace || policy.Name == constants.DefaultPolicyName {
+		return nil, nil
+	}
+	condition := func(state metav1.ConditionStatus, reason, message string) *metav1.Condition {
+		c := status.NewCondition(sriovnetworkv1.ConditionNetworkAttachmentMappingPublished, state, reason, message, policy.Generation)
+		return &c
+	}
+	// A config read failure leaves the current DRA mode unknown. Preserve a previously
+	// resolved reference and report uncertainty for policies with evidence of a mapping.
+	if configErr != nil {
+		if policy.Status.EffectiveNetworkAttachmentDefinitionRef != nil || policy.Spec.NetworkAttachmentDefinitionRef != nil ||
+			meta.FindStatusCondition(policy.Status.Conditions, sriovnetworkv1.ConditionNetworkAttachmentMappingPublished) != nil {
+			return policy.Status.EffectiveNetworkAttachmentDefinitionRef, condition(metav1.ConditionUnknown, sriovnetworkv1.ReasonStatusUnknown, configErr.Error())
+		}
+		return nil, nil
+	}
+	if validator == nil {
+		return nil, nil
+	}
+	// Resolve across all members, including when this policy omits the reference.
+	pool := policy.Spec.ResourceName
+	ref, declaringPolicies, err := validator.NetworkAttachmentMapping(pool)
+	if err != nil {
+		return nil, condition(metav1.ConditionFalse, sriovnetworkv1.ReasonMappingConflictingReferences, err.Error())
+	}
+	if ref == nil {
+		// A pool with no NAD declaration has no mapping to publish. Returning both
+		// values nil also clears the reference and condition after the last declaration is removed.
+		return nil, nil
+	}
+	// Use the publisher's rendering rules. Publication requires a live, managed object
+	// with the expected pool label and attributes. A failed read other than NotFound leaves it unknown.
+	name := sriovnetworkv1.DeviceAttributesName(sriovnetworkv1.ResourceNameToDeviceClassName(pool))
+	expected := buildDeviceAttributesCR(name, pool, ref)
+	var actual sriovdrav1alpha1.DeviceAttributes
+	err = r.Get(ctx, client.ObjectKeyFromObject(expected), &actual)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return ref, condition(metav1.ConditionUnknown, sriovnetworkv1.ReasonStatusUnknown, err.Error())
+	}
+	if err != nil || !actual.DeletionTimestamp.IsZero() || !draObjectHasOwnershipMarker(config, &actual) ||
+		actual.Labels[constants.DRAResourcePoolLabel] != expected.Labels[constants.DRAResourcePoolLabel] ||
+		!equality.Semantic.DeepEqual(actual.Spec, expected.Spec) {
+		return ref, condition(metav1.ConditionFalse, sriovnetworkv1.ReasonMappingPendingPublication, fmt.Sprintf("Waiting for DeviceAttributes %s/%s to publish the mapping for pool %s", expected.Namespace, name, pool))
+	}
+	reason := sriovnetworkv1.ReasonMappingDeclared
+	if policy.Spec.NetworkAttachmentDefinitionRef == nil {
+		reason = sriovnetworkv1.ReasonMappingInherited
+	}
+	// Keep condition messages bounded even when many policies repeat a declaration.
+	sources := strings.Join(declaringPolicies[:min(len(declaringPolicies), 3)], ", ")
+	if len(declaringPolicies) > 3 {
+		sources += fmt.Sprintf(" and %d more", len(declaringPolicies)-3)
+	}
+	return ref, condition(metav1.ConditionTrue, reason, fmt.Sprintf("DeviceAttributes %s/%s publishes the pool mapping declared by %s", actual.Namespace, name, sources))
 }
 
 // issueReason selects the highest-priority reason among node issues.

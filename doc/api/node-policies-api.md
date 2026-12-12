@@ -42,6 +42,24 @@ This example configures Intel XL710 NICs (vendor 8086, device 1583) on nodes lab
 | `nodeSelector` | map[string]string | Kubernetes node selector to target specific nodes |
 | `resourceName` | string | Name for the device plugin resource pool |
 
+### DRA network attachment
+
+In DRA mode, set an optional `spec.networkAttachmentDefinitionRef` to bind the pool to a Multus NetworkAttachmentDefinition (NAD).
+
+```yaml
+spec:
+  resourceName: rail_a
+  networkAttachmentDefinitionRef:
+    name: rail-a-net
+    namespace: training
+```
+
+All policies sharing `rail_a` inherit this reference, including policies matching other nodes. Repeated declarations must match in both name and namespace. Omit the namespace to resolve the name in each ResourceClaim’s namespace. The NAD must advertise the pool’s fully qualified resource name through its `k8s.v1.cni.cncf.io/resourceName` annotation. A DeviceClass or claim that also selects a NAD must resolve to the same object.
+
+Inspect `status.effectiveNetworkAttachmentDefinitionRef` and the `NetworkAttachmentMappingPublished` condition on any contributing policy. A true condition reports that the operator observed the expected attributes on the pool’s managed DeviceAttributes object. Its reason identifies a declared or inherited reference. When no policy in the pool declares a reference, the operator omits the condition and the effective reference. A published reference can point to a NAD that has yet to be created. The driver checks the NAD when it prepares the claim.
+
+The operator enables Multus auto-attach and grants the DRA driver Pod get/patch access across workload namespaces when deploying DRA. Automatic attachment requires a driver image supporting `MULTUS_AUTO_ATTACH`. Pods whose devices have no automatic mapping can continue to use the manual Multus annotation. On a Pod with an automatic mapping, every manual resource-backed selection must match an automatic selection.
+
 ### NIC Selection
 
 | Field | Type | Description |

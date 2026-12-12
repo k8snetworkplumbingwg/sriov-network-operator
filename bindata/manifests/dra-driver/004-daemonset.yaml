@@ -99,6 +99,8 @@ spec:
         # defined for the same reason (device-plugin DaemonSet follows the same pattern).
         - name: HEALTHCHECK_PORT
           value: "-1"
+        - name: MULTUS_AUTO_ATTACH
+          value: "true"
         - name: CONFIGURATION_MODE
           value: "MULTUS"
         resources:

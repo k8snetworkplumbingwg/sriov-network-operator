@@ -154,7 +154,7 @@ func (r *SriovNetworkNodePolicyReconciler) Reconcile(ctx context.Context, req ct
 	// Reject invalid policies before changing NodeState or publishing DRA resources,
 	// but still prune owned policies for nodes outside the managed selector.
 	if draEnabled {
-		if _, err := sriovnetworkv1.PolicyResourceDrivers(policyList.Items); err != nil {
+		if _, err := sriovnetworkv1.PolicyDRAResources(policyList.Items); err != nil {
 			return reconcile.Result{}, r.syncSriovResourcePolicies(ctx, defaultOpConf, policyList, nodeList, false)
 		}
 	}
