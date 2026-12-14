@@ -27,7 +27,10 @@ import (
 	"github.com/k8snetworkplumbingwg/sriov-network-operator/test/util/pod"
 )
 
-var _ = Describe("[sriov] operator", Ordered, func() {
+var _ = Describe("[sriov] operator", Ordered, policyConfigurationSpecs)
+
+// policyConfigurationSpecs also runs with the DRA driver, see test_dra_driver.go.
+var policyConfigurationSpecs = func() {
 	BeforeEach(func() {
 		if platformType != consts.Baremetal {
 			Skip("Policy configuration is not supported on non-baremetal platforms")
@@ -172,11 +175,7 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 
 					By("waiting for the resources to be available")
 					Eventually(func() int64 {
-						testedNode, err := clients.CoreV1Interface.Nodes().Get(context.Background(), vfioNode, metav1.GetOptions{})
-						Expect(err).ToNot(HaveOccurred())
-						resNum := testedNode.Status.Allocatable[corev1.ResourceName("openshift.io/"+resourceName)]
-						allocatable, _ := resNum.AsInt64()
-						return allocatable
+						return sriovResourceCount(vfioNode, resourceName)
 					}, 10*time.Minute, time.Second).Should(Equal(int64(5)))
 
 					By("validate the pf info exist on host")
@@ -217,11 +216,7 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 					WaitForSRIOVStable()
 
 					Eventually(func() int64 {
-						testedNode, err := clients.CoreV1Interface.Nodes().Get(context.Background(), vfioNode, metav1.GetOptions{})
-						Expect(err).ToNot(HaveOccurred())
-						resNum := testedNode.Status.Allocatable[corev1.ResourceName("openshift.io/"+resourceName)]
-						allocatable, _ := resNum.AsInt64()
-						return allocatable
+						return sriovResourceCount(vfioNode, resourceName)
 					}, 2*time.Minute, time.Second).Should(Equal(int64(0)))
 
 					By("validate the pf info doesn't exist on the host anymore")
@@ -234,6 +229,7 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 			Context("PF Partitioning", func() {
 				// 27633
 				BeforeEach(func() {
+					skipIfDRA("VF ranges in nicSelector.pfNames are rejected in DRA mode")
 					if discovery.Enabled() {
 						Skip("Test unsuitable to be run in discovery mode")
 					}
@@ -683,13 +679,9 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 					WaitForSRIOVStable()
 					assertNodeStatePolicyRevisionAbsent(testNode, sriovPolicy)
 
-					Eventually(func(g Gomega) {
-						testedNode, err := clients.CoreV1Interface.Nodes().Get(context.Background(), testNode, metav1.GetOptions{})
-						g.Expect(err).ToNot(HaveOccurred())
-						resNum := testedNode.Status.Allocatable[corev1.ResourceName("openshift.io/"+pdbDrainResourceName)]
-						allocatable, _ := resNum.AsInt64()
-						g.Expect(allocatable).To(Equal(int64(0)))
-					}, 5*time.Minute, time.Second).Should(Succeed())
+					Eventually(func() int64 {
+						return sriovResourceCount(testNode, pdbDrainResourceName)
+					}, 5*time.Minute, time.Second).Should(Equal(int64(0)))
 				})
 			})
 
@@ -830,11 +822,7 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 						WaitForSRIOVStable()
 						By("waiting for the resources to be available")
 						Eventually(func() int64 {
-							testedNode, err := clients.CoreV1Interface.Nodes().Get(context.Background(), node, metav1.GetOptions{})
-							Expect(err).ToNot(HaveOccurred())
-							resNum := testedNode.Status.Allocatable[corev1.ResourceName("openshift.io/"+resourceName)]
-							allocatable, _ := resNum.AsInt64()
-							return allocatable
+							return sriovResourceCount(node, resourceName)
 						}, 10*time.Minute, time.Second).Should(Equal(int64(5)))
 					}
 
@@ -921,6 +909,7 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 				var intf *sriovv1.InterfaceExt
 
 				BeforeEach(func() {
+					skipIfDRA("uses VF ranges and asserts on the device plugin configuration")
 					if discovery.Enabled() {
 						Skip("Test unsuitable to be run in discovery mode")
 					}
@@ -1022,7 +1011,7 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 
 	})
 
-})
+}
 
 // assertNodeStateDrainCondition waits until the SriovNetworkNodeState drain condition matches
 // the expected status and reason on the given node. Optional messageSubstrings must all appear
