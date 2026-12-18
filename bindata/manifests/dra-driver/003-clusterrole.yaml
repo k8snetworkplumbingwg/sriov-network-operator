@@ -6,9 +6,13 @@ metadata:
   labels:
     sriovnetwork.openshift.io/generated-by: sriov-network-operator
 rules:
-- apiGroups: [""]
-  resources: ["pods"]
-  verbs: ["get", "patch"]
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - get
+  - patch
 - apiGroups:
   - resource.k8s.io
   resources:

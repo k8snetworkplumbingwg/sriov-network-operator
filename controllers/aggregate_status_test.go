@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	sriovdrav1alpha1 "github.com/k8snetworkplumbingwg/dra-driver-sriov/pkg/api/sriovdra/v1alpha1"
 	draconsts "github.com/k8snetworkplumbingwg/dra-driver-sriov/pkg/consts"
 	. "github.com/onsi/ginkgo/v2"
@@ -28,6 +29,12 @@ import (
 	"github.com/k8snetworkplumbingwg/sriov-network-operator/pkg/status"
 	"github.com/k8snetworkplumbingwg/sriov-network-operator/pkg/vars"
 )
+
+type managerWithoutDeviceAttributes struct{ ctrl.Manager }
+
+func (managerWithoutDeviceAttributes) GetRESTMapper() meta.RESTMapper {
+	return meta.NewDefaultRESTMapper(nil)
+}
 
 // testManagedNode builds a node matching the default managed-node selector.
 func testManagedNode(name string) *corev1.Node {
@@ -208,7 +215,13 @@ var _ = Describe("Aggregate status", func() {
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
 			return meta.FindStatusCondition(policy.Status.Conditions, sriovnetworkv1.ConditionNetworkAttachmentMappingPublished)
 		}
+		var logs []string
+		ctx = ctrl.LoggerInto(ctx, funcr.New(func(_, line string) { logs = append(logs, line) }, funcr.Options{Verbosity: 2}))
 		Expect(observe(peer)).To(HaveField("Reason", sriovnetworkv1.ReasonMappingPendingPublication))
+		Expect(logs).To(ContainElement(ContainSubstring("DeviceAttributes not found")))
+		logs = nil
+		Expect(observe(peer)).To(HaveField("Reason", sriovnetworkv1.ReasonMappingPendingPublication))
+		Expect(logs).To(BeEmpty(), "unchanged pending mappings should not log again")
 		Expect(syncAttrs()).To(Succeed())
 		Expect(observe(source)).To(HaveField("Reason", sriovnetworkv1.ReasonMappingDeclared))
 		condition := observe(peer)
@@ -677,6 +690,13 @@ var _ = Describe("Aggregate status", func() {
 		Expect(pool.SetRevisionOnObject(state)).To(Succeed())
 		Expect(k8sClient.Update(ctx, state)).To(Succeed())
 		expectAggregate(regularPoolStatus(ctx, k8sClient, pool), pool.Generation, 1, 1, sriovnetworkv1.ReasonPoolConfigReady)
+	})
+
+	It("registers the device plugin status controller without the DeviceAttributes CRD", func() {
+		mgr, err := setupK8sManagerForTest()
+		Expect(err).NotTo(HaveOccurred())
+		r := &AggregateStatusReconciler{Client: mgr.GetClient()}
+		Expect(r.SetupWithManager(managerWithoutDeviceAttributes{mgr})).To(Succeed())
 	})
 
 	It("converges through the running Kubernetes controller without MachineConfig types", func(ctx context.Context) {

@@ -3,7 +3,7 @@
 The SriovNetworkNodePolicy CRD is the key component of the SR-IOV network operator. This custom resource instructs the operator to:
 
 1. Render the spec of SriovNetworkNodeState CR for selected nodes to configure SR-IOV interfaces
-2. Deploy SR-IOV CNI plugin and device plugin on selected nodes  
+2. Deploy SR-IOV CNI plugin and device plugin on selected nodes
 3. Generate the configuration of SR-IOV device plugin
 
 **NOTE:** In virtual deployments, the VF interface is read-only and some fields have different behavior.
@@ -54,11 +54,23 @@ spec:
     namespace: training
 ```
 
-All policies sharing `rail_a` inherit this reference, including policies matching other nodes. Repeated declarations must match in both name and namespace. You can update the policies one at a time. While declarations differ, the operator reports `ConflictingReferences` on the pool’s policies and pauses reconciliation until the declarations agree. Omit the namespace to resolve the name in each ResourceClaim’s namespace. The NAD must advertise the pool’s fully qualified resource name through its `k8s.v1.cni.cncf.io/resourceName` annotation. A DeviceClass or claim that also selects a NAD must resolve to the same object.
+A NAD name can be up to 253 characters, but `networkAttachmentDefinitionRef.name` is limited to 64 characters because the operator publishes it as a DRA string attribute with a 64-byte limit. Omit `namespace` to resolve the name in each ResourceClaim’s namespace.
+
+All policies sharing `rail_a` inherit this reference, including policies matching other nodes. Repeated declarations must match in both name and namespace.
+
+**Rolling updates can pause DRA sync for all pools.** The operator validates the entire policy set before syncing any pool. If declarations temporarily disagree during an update, the operator reports `ConflictingReferences` on the affected pool’s policies and leaves the last published mappings in place. Sync resumes for all pools once the declarations agree. To avoid this pause, declare the reference on one policy per pool and let the others inherit it.
+
+Create a [SriovNetwork](sriov-network-api.md) or SriovIBNetwork named `rail-a-net` in the operator namespace with `spec.resourceName: rail_a` and `spec.networkNamespace: training`. The operator creates the NAD in `training` and sets its `k8s.v1.cni.cncf.io/resourceName` annotation to the pool’s fully qualified resource name. If you omit the reference namespace, a matching NAD must exist in each namespace where claims use this pool. A DeviceClass or claim that also selects a NAD must resolve to the same object.
 
 Inspect `status.effectiveNetworkAttachmentDefinitionRef` and the `NetworkAttachmentMappingPublished` condition on any contributing policy. A true condition reports that the operator observed the expected attributes on the pool’s managed DeviceAttributes object. Its reason identifies a declared or inherited reference. When no policy in the pool declares a reference, the operator omits the condition and the effective reference. A published reference can point to a NAD that has yet to be created. The driver checks the NAD when it prepares the claim.
 
-The operator deploys the DRA driver with `CONFIGURATION_MODE=MULTUS` and grants it `get` and `patch` access to Pods across workload namespaces. With a driver image that supports automatic attachment, the driver adds a selection to the Pod’s `k8s.v1.cni.cncf.io/networks` annotation for each eligible VF whose DeviceClass, ResourceClaim, or pool device attributes supply a NAD mapping.
+#### Driver image and permissions
+
+Automatic attachment requires a driver image that includes [dra-driver-sriov#186](https://github.com/k8snetworkplumbingwg/dra-driver-sriov/pull/186). Set `images.sriovDraDriver` in Helm or `SRIOV_DRA_DRIVER_IMAGE` in the conformance scripts to pin this build. Both default to the untagged image (implicitly `:latest`). Updating the operator’s Go module dependency does not change the deployed image.
+
+**Cluster-wide Pod access.** The operator grants the `sriov-dra-driver` service account `get` and `patch` on Pods in every namespace, even when no pool declares a NAD reference. RBAC does not restrict these permissions to Pods that use DRA or to the Multus annotation.
+
+The operator deploys the driver with `CONFIGURATION_MODE=MULTUS`. The driver adds a selection to the Pod’s `k8s.v1.cni.cncf.io/networks` annotation for each eligible VF whose DeviceClass, ResourceClaim, or pool device attributes supply a NAD mapping.
 
 Pods whose VFs have no automatic mapping can use the manual Multus annotation. On a Pod with an automatic mapping, every manual resource-backed selection must match an automatic selection.
 
@@ -169,7 +181,7 @@ To discover available alternative names on a node, see the [SriovNetworkNodeStat
 In virtual environments (VMs):
 
 - **MTU**: Set by the underlying virtualization platform, cannot be changed
-- **numVfs**: Has no effect as there is always 1 VF per policy  
+- **numVfs**: Has no effect as there is always 1 VF per policy
 - **deviceType**: Depends on whether the device supports native-bifurcating drivers:
   - Mellanox devices: Use `netdevice` (default) for native-bifurcating support
   - Intel devices: Use `vfio-pci` for non-bifurcating devices
@@ -217,7 +229,7 @@ spec:
 ---
 spec:
   nicSelector:
-    pfNames: ["eno1#4-7"]  # VFs 4, 5, 6, 7  
+    pfNames: ["eno1#4-7"]  # VFs 4, 5, 6, 7
   numVfs: 8
   resourceName: group2
 ```
@@ -335,7 +347,7 @@ kubectl describe sriovnetworknodestate <node-name> -n sriov-network-operator
    - Invalid PCI addresses or device IDs
    - Missing required fields
 
-2. **Policy Conflicts**  
+2. **Policy Conflicts**
    - Multiple policies targeting same PF with different configs
    - Check priority values and VF group overlaps
 
@@ -365,7 +377,7 @@ For issues with specific nodes, check the config daemon and device plugin logs:
 # Check config daemon logs on specific node
 kubectl logs daemonset/sriov-config-daemon -n sriov-network-operator --field-selector spec.nodeName=<node-name>
 
-# Check device plugin logs on specific node  
+# Check device plugin logs on specific node
 kubectl logs daemonset/sriov-device-plugin -n sriov-network-operator --field-selector spec.nodeName=<node-name>
 
 # Alternative: Get pod name first, then check logs

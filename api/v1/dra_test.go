@@ -39,6 +39,40 @@ var _ = Describe("PolicyResourceValidator", func() {
 		}
 	})
 
+	DescribeTable("preserves the shared pool mapping when one policy declares an invalid NAD name", func(invalidFirst bool) {
+		validator := policyResourceValidator(true)
+		valid := &v1.SriovNetworkNodePolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "valid"},
+			Spec: v1.SriovNetworkNodePolicySpec{
+				ResourceName:                   "rail",
+				NetworkAttachmentDefinitionRef: &v1.NetworkAttachmentDefinitionReference{Name: "rail-net"},
+			},
+		}
+		invalid := valid.DeepCopy()
+		invalid.Name = "invalid"
+		invalid.Spec.NetworkAttachmentDefinitionRef.Name = "bad_name"
+
+		var invalidErr error
+		if invalidFirst {
+			invalidErr = validator.Add(invalid)
+			Expect(validator.Add(valid)).To(Succeed())
+		} else {
+			Expect(validator.Add(valid)).To(Succeed())
+			invalidErr = validator.Add(invalid)
+		}
+		Expect(invalidErr).To(MatchError(ContainSubstring(`NAD name "bad_name"`)))
+		Expect(validator.Issue(invalid.Name)).To(MatchError(invalidErr))
+		Expect(validator.Issue(valid.Name)).NotTo(HaveOccurred())
+
+		ref, sources, err := validator.NetworkAttachmentMapping("rail")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ref).To(Equal(&v1.NetworkAttachmentDefinitionReference{Name: "rail-net"}))
+		Expect(sources).To(Equal([]string{valid.Name}))
+	},
+		Entry("invalid policy first", true),
+		Entry("valid policy first", false),
+	)
+
 	DescribeTable("validates network attachment references", func(dra bool, name, namespace string) {
 		p := &v1.SriovNetworkNodePolicy{ObjectMeta: metav1.ObjectMeta{Name: "worker"},
 			Spec: v1.SriovNetworkNodePolicySpec{ResourceName: "rail",
