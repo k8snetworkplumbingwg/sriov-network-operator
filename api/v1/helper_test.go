@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	intstrutil "k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -373,10 +374,37 @@ func TestSriovNetworkNodePolicyApply(t *testing.T) {
 					PciAddress: "0000:86:00.1",
 					VfGroups: []v1.VfGroup{
 						{
-							DeviceType:   consts.DeviceTypeNetDevice,
-							ResourceName: "p1res",
-							VfRange:      "0-1",
-							PolicyName:   "p1",
+							DeviceType:      consts.DeviceTypeNetDevice,
+							ResourceName:    "p1res",
+							VfRange:         "0-1",
+							PolicyName:      "p1",
+							ExcludeTopology: ptr.To(false),
+						},
+					},
+				},
+			},
+		},
+		{
+			tname:        "policy with excludeTopology",
+			currentState: newNodeState(),
+			policy: func() *v1.SriovNetworkNodePolicy {
+				p := newNodePolicy()
+				p.Spec.ExcludeTopology = true
+				return p
+			}(),
+			equalP: false,
+			expectedInterfaces: []v1.Interface{
+				{
+					Name:       "ens803f1",
+					NumVfs:     2,
+					PciAddress: "0000:86:00.1",
+					VfGroups: []v1.VfGroup{
+						{
+							DeviceType:      consts.DeviceTypeNetDevice,
+							ResourceName:    "p1res",
+							VfRange:         "0-1",
+							PolicyName:      "p1",
+							ExcludeTopology: ptr.To(true),
 						},
 					},
 				},
@@ -393,10 +421,11 @@ func TestSriovNetworkNodePolicyApply(t *testing.T) {
 						PciAddress: "0000:86:00.0",
 						VfGroups: []v1.VfGroup{
 							{
-								DeviceType:   consts.DeviceTypeNetDevice,
-								ResourceName: "prevres",
-								VfRange:      "0-1",
-								PolicyName:   "p2",
+								DeviceType:      consts.DeviceTypeNetDevice,
+								ResourceName:    "prevres",
+								VfRange:         "0-1",
+								PolicyName:      "p2",
+								ExcludeTopology: ptr.To(false),
 							},
 						},
 					},
@@ -412,10 +441,11 @@ func TestSriovNetworkNodePolicyApply(t *testing.T) {
 					PciAddress: "0000:86:00.0",
 					VfGroups: []v1.VfGroup{
 						{
-							DeviceType:   consts.DeviceTypeNetDevice,
-							ResourceName: "prevres",
-							VfRange:      "0-1",
-							PolicyName:   "p2",
+							DeviceType:      consts.DeviceTypeNetDevice,
+							ResourceName:    "prevres",
+							VfRange:         "0-1",
+							PolicyName:      "p2",
+							ExcludeTopology: ptr.To(false),
 						},
 					},
 				},
@@ -425,10 +455,11 @@ func TestSriovNetworkNodePolicyApply(t *testing.T) {
 					PciAddress: "0000:86:00.1",
 					VfGroups: []v1.VfGroup{
 						{
-							DeviceType:   consts.DeviceTypeNetDevice,
-							ResourceName: "p1res",
-							VfRange:      "0-1",
-							PolicyName:   "p1",
+							DeviceType:      consts.DeviceTypeNetDevice,
+							ResourceName:    "p1res",
+							VfRange:         "0-1",
+							PolicyName:      "p1",
+							ExcludeTopology: ptr.To(false),
 						},
 					},
 				},
@@ -447,10 +478,11 @@ func TestSriovNetworkNodePolicyApply(t *testing.T) {
 						PciAddress: "0000:86:00.1",
 						VfGroups: []v1.VfGroup{
 							{
-								DeviceType:   consts.DeviceTypeVfioPci,
-								ResourceName: "vfiores",
-								VfRange:      "0-1",
-								PolicyName:   "p2",
+								DeviceType:      consts.DeviceTypeVfioPci,
+								ResourceName:    "vfiores",
+								VfRange:         "0-1",
+								PolicyName:      "p2",
+								ExcludeTopology: ptr.To(false),
 							},
 						},
 					},
@@ -466,10 +498,11 @@ func TestSriovNetworkNodePolicyApply(t *testing.T) {
 					PciAddress: "0000:86:00.1",
 					VfGroups: []v1.VfGroup{
 						{
-							DeviceType:   consts.DeviceTypeNetDevice,
-							ResourceName: "p1res",
-							VfRange:      "0-1",
-							PolicyName:   "p1",
+							DeviceType:      consts.DeviceTypeNetDevice,
+							ResourceName:    "p1res",
+							VfRange:         "0-1",
+							PolicyName:      "p1",
+							ExcludeTopology: ptr.To(false),
 						},
 					},
 				},
@@ -489,10 +522,11 @@ func TestSriovNetworkNodePolicyApply(t *testing.T) {
 						Mtu:        2000,
 						VfGroups: []v1.VfGroup{
 							{
-								DeviceType:   consts.DeviceTypeVfioPci,
-								ResourceName: "vfiores",
-								VfRange:      "0-1",
-								PolicyName:   "p2",
+								DeviceType:      consts.DeviceTypeVfioPci,
+								ResourceName:    "vfiores",
+								VfRange:         "0-1",
+								PolicyName:      "p2",
+								ExcludeTopology: ptr.To(false),
 							},
 						},
 					},
@@ -509,10 +543,11 @@ func TestSriovNetworkNodePolicyApply(t *testing.T) {
 					PciAddress: "0000:86:00.1",
 					VfGroups: []v1.VfGroup{
 						{
-							DeviceType:   consts.DeviceTypeNetDevice,
-							ResourceName: "p1res",
-							VfRange:      "0-1",
-							PolicyName:   "p1",
+							DeviceType:      consts.DeviceTypeNetDevice,
+							ResourceName:    "p1res",
+							VfRange:         "0-1",
+							PolicyName:      "p1",
+							ExcludeTopology: ptr.To(false),
 						},
 					},
 				},
@@ -530,10 +565,11 @@ func TestSriovNetworkNodePolicyApply(t *testing.T) {
 						PciAddress: "0000:86:00.1",
 						VfGroups: []v1.VfGroup{
 							{
-								DeviceType:   consts.DeviceTypeVfioPci,
-								ResourceName: "vfiores",
-								VfRange:      "2-4",
-								PolicyName:   "p2",
+								DeviceType:      consts.DeviceTypeVfioPci,
+								ResourceName:    "vfiores",
+								VfRange:         "2-4",
+								PolicyName:      "p2",
+								ExcludeTopology: ptr.To(false),
 							},
 						},
 					},
@@ -549,16 +585,18 @@ func TestSriovNetworkNodePolicyApply(t *testing.T) {
 					PciAddress: "0000:86:00.1",
 					VfGroups: []v1.VfGroup{
 						{
-							DeviceType:   consts.DeviceTypeNetDevice,
-							ResourceName: "p1res",
-							VfRange:      "0-1",
-							PolicyName:   "p1",
+							DeviceType:      consts.DeviceTypeNetDevice,
+							ResourceName:    "p1res",
+							VfRange:         "0-1",
+							PolicyName:      "p1",
+							ExcludeTopology: ptr.To(false),
 						},
 						{
-							DeviceType:   consts.DeviceTypeVfioPci,
-							ResourceName: "vfiores",
-							VfRange:      "2-4",
-							PolicyName:   "p2",
+							DeviceType:      consts.DeviceTypeVfioPci,
+							ResourceName:    "vfiores",
+							VfRange:         "2-4",
+							PolicyName:      "p2",
+							ExcludeTopology: ptr.To(false),
 						},
 					},
 				},
@@ -576,11 +614,12 @@ func TestSriovNetworkNodePolicyApply(t *testing.T) {
 						PciAddress: "0000:86:00.1",
 						VfGroups: []v1.VfGroup{
 							{
-								DeviceType:   consts.DeviceTypeNetDevice,
-								VdpaType:     consts.VdpaTypeVhost,
-								ResourceName: "vhostvdpa",
-								VfRange:      "0-1",
-								PolicyName:   "p2",
+								DeviceType:      consts.DeviceTypeNetDevice,
+								VdpaType:        consts.VdpaTypeVhost,
+								ResourceName:    "vhostvdpa",
+								VfRange:         "0-1",
+								PolicyName:      "p2",
+								ExcludeTopology: ptr.To(false),
 							},
 						},
 					},
@@ -596,18 +635,20 @@ func TestSriovNetworkNodePolicyApply(t *testing.T) {
 					PciAddress: "0000:86:00.1",
 					VfGroups: []v1.VfGroup{
 						{
-							DeviceType:   consts.DeviceTypeNetDevice,
-							VdpaType:     consts.VdpaTypeVirtio,
-							ResourceName: "virtiovdpa",
-							VfRange:      "2-3",
-							PolicyName:   "p1",
+							DeviceType:      consts.DeviceTypeNetDevice,
+							VdpaType:        consts.VdpaTypeVirtio,
+							ResourceName:    "virtiovdpa",
+							VfRange:         "2-3",
+							PolicyName:      "p1",
+							ExcludeTopology: ptr.To(false),
 						},
 						{
-							DeviceType:   consts.DeviceTypeNetDevice,
-							VdpaType:     consts.VdpaTypeVhost,
-							ResourceName: "vhostvdpa",
-							VfRange:      "0-1",
-							PolicyName:   "p2",
+							DeviceType:      consts.DeviceTypeNetDevice,
+							VdpaType:        consts.VdpaTypeVhost,
+							ResourceName:    "vhostvdpa",
+							VfRange:         "0-1",
+							PolicyName:      "p2",
+							ExcludeTopology: ptr.To(false),
 						},
 					},
 				},
@@ -626,16 +667,18 @@ func TestSriovNetworkNodePolicyApply(t *testing.T) {
 						PciAddress: "0000:86:00.1",
 						VfGroups: []v1.VfGroup{
 							{
-								DeviceType:   consts.DeviceTypeVfioPci,
-								ResourceName: "vfiores1",
-								VfRange:      "0-0",
-								PolicyName:   "p2",
+								DeviceType:      consts.DeviceTypeVfioPci,
+								ResourceName:    "vfiores1",
+								VfRange:         "0-0",
+								PolicyName:      "p2",
+								ExcludeTopology: ptr.To(false),
 							},
 							{
-								DeviceType:   consts.DeviceTypeVfioPci,
-								ResourceName: "vfiores2",
-								VfRange:      "1-1",
-								PolicyName:   "p3",
+								DeviceType:      consts.DeviceTypeVfioPci,
+								ResourceName:    "vfiores2",
+								VfRange:         "1-1",
+								PolicyName:      "p3",
+								ExcludeTopology: ptr.To(false),
 							},
 						},
 					},
@@ -651,10 +694,11 @@ func TestSriovNetworkNodePolicyApply(t *testing.T) {
 					PciAddress: "0000:86:00.1",
 					VfGroups: []v1.VfGroup{
 						{
-							DeviceType:   consts.DeviceTypeNetDevice,
-							ResourceName: "p1res",
-							VfRange:      "0-1",
-							PolicyName:   "p1",
+							DeviceType:      consts.DeviceTypeNetDevice,
+							ResourceName:    "p1res",
+							VfRange:         "0-1",
+							PolicyName:      "p1",
+							ExcludeTopology: ptr.To(false),
 						},
 					},
 				},
@@ -673,10 +717,11 @@ func TestSriovNetworkNodePolicyApply(t *testing.T) {
 						PciAddress: "0000:86:00.1",
 						VfGroups: []v1.VfGroup{
 							{
-								DeviceType:   consts.DeviceTypeVfioPci,
-								ResourceName: "p1res",
-								VfRange:      "2-3",
-								PolicyName:   "p2",
+								DeviceType:      consts.DeviceTypeVfioPci,
+								ResourceName:    "p1res",
+								VfRange:         "2-3",
+								PolicyName:      "p2",
+								ExcludeTopology: ptr.To(false),
 							},
 						},
 					},
@@ -692,10 +737,11 @@ func TestSriovNetworkNodePolicyApply(t *testing.T) {
 					PciAddress: "0000:86:00.1",
 					VfGroups: []v1.VfGroup{
 						{
-							DeviceType:   consts.DeviceTypeNetDevice,
-							ResourceName: "p1res",
-							VfRange:      "0-1",
-							PolicyName:   "p1",
+							DeviceType:      consts.DeviceTypeNetDevice,
+							ResourceName:    "p1res",
+							VfRange:         "0-1",
+							PolicyName:      "p1",
+							ExcludeTopology: ptr.To(false),
 						},
 					},
 				},
@@ -714,10 +760,11 @@ func TestSriovNetworkNodePolicyApply(t *testing.T) {
 						PciAddress: "0000:86:00.1",
 						VfGroups: []v1.VfGroup{
 							{
-								DeviceType:   consts.DeviceTypeVfioPci,
-								ResourceName: "p2res",
-								VfRange:      "2-3",
-								PolicyName:   "p2",
+								DeviceType:      consts.DeviceTypeVfioPci,
+								ResourceName:    "p2res",
+								VfRange:         "2-3",
+								PolicyName:      "p2",
+								ExcludeTopology: ptr.To(false),
 							},
 						},
 					},
@@ -733,16 +780,18 @@ func TestSriovNetworkNodePolicyApply(t *testing.T) {
 					PciAddress: "0000:86:00.1",
 					VfGroups: []v1.VfGroup{
 						{
-							DeviceType:   consts.DeviceTypeNetDevice,
-							ResourceName: "p1res",
-							VfRange:      "0-1",
-							PolicyName:   "p1",
+							DeviceType:      consts.DeviceTypeNetDevice,
+							ResourceName:    "p1res",
+							VfRange:         "0-1",
+							PolicyName:      "p1",
+							ExcludeTopology: ptr.To(false),
 						},
 						{
-							DeviceType:   consts.DeviceTypeVfioPci,
-							ResourceName: "p2res",
-							VfRange:      "2-3",
-							PolicyName:   "p2",
+							DeviceType:      consts.DeviceTypeVfioPci,
+							ResourceName:    "p2res",
+							VfRange:         "2-3",
+							PolicyName:      "p2",
+							ExcludeTopology: ptr.To(false),
 						},
 					},
 				},
@@ -834,11 +883,12 @@ func TestVirtioVdpaNodePolicyApply(t *testing.T) {
 					PciAddress: "0000:86:00.1",
 					VfGroups: []v1.VfGroup{
 						{
-							DeviceType:   consts.DeviceTypeNetDevice,
-							VdpaType:     consts.VdpaTypeVirtio,
-							ResourceName: "virtiovdpa",
-							VfRange:      "2-3",
-							PolicyName:   "p1",
+							DeviceType:      consts.DeviceTypeNetDevice,
+							VdpaType:        consts.VdpaTypeVirtio,
+							ResourceName:    "virtiovdpa",
+							VfRange:         "2-3",
+							PolicyName:      "p1",
+							ExcludeTopology: ptr.To(false),
 						},
 					},
 				},
@@ -881,11 +931,12 @@ func TestVhostVdpaNodePolicyApply(t *testing.T) {
 					PciAddress: "0000:86:00.1",
 					VfGroups: []v1.VfGroup{
 						{
-							DeviceType:   consts.DeviceTypeNetDevice,
-							VdpaType:     consts.VdpaTypeVhost,
-							ResourceName: "vhostvdpa",
-							VfRange:      "0-1",
-							PolicyName:   "p1",
+							DeviceType:      consts.DeviceTypeNetDevice,
+							VdpaType:        consts.VdpaTypeVhost,
+							ResourceName:    "vhostvdpa",
+							VfRange:         "0-1",
+							PolicyName:      "p1",
+							ExcludeTopology: ptr.To(false),
 						},
 					},
 				},
