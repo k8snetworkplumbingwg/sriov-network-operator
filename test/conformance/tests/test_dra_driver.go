@@ -96,9 +96,15 @@ func listDRADriverPods(ctx context.Context) []corev1.Pod {
 }
 
 func countAdvertisedDRADevices(ctx context.Context, nodeName, resourceAttribute string) (int, error) {
+	devices, err := advertisedDRADevices(ctx, nodeName, resourceAttribute)
+	return len(devices), err
+}
+
+// Devices are keyed by the pool and device names recorded in claim allocations.
+func advertisedDRADevices(ctx context.Context, nodeName, resourceAttribute string) (map[string]resourceapi.Device, error) {
 	list := &resourceapi.ResourceSliceList{}
 	if err := clients.List(ctx, list); err != nil {
-		return 0, err
+		return nil, err
 	}
 
 	// During a pool update the driver may publish the old and new generations together.
@@ -114,7 +120,7 @@ func countAdvertisedDRADevices(ctx context.Context, nodeName, resourceAttribute 
 		}
 	}
 
-	count := 0
+	devices := map[string]resourceapi.Device{}
 	attrKey := resourceapi.QualifiedName(consts.DRAResourceNameAttributeKey)
 	for i := range list.Items {
 		slice := &list.Items[i]
@@ -126,10 +132,10 @@ func countAdvertisedDRADevices(ctx context.Context, nodeName, resourceAttribute 
 			if !ok || attr.StringValue == nil || *attr.StringValue != resourceAttribute {
 				continue
 			}
-			count++
+			devices[slice.Spec.Pool.Name+"/"+device.Name] = device
 		}
 	}
-	return count, nil
+	return devices, nil
 }
 
 func draSliceForNode(slice *resourceapi.ResourceSlice, nodeName string) bool {
@@ -515,6 +521,14 @@ var _ = Describe("[sriov] DRA", Ordered, func() {
 		}
 	})
 
+	It("should automatically attach one VF using the claim namespace", func(ctx SpecContext) {
+		testDRAAutoAttach(ctx, node, policyName, deviceClassName, extendedResource, "", 1)
+	})
+
+	It("should automatically attach two VFs using a NAD in another namespace", func(ctx SpecContext) {
+		testDRAAutoAttach(ctx, node, policyName, deviceClassName, extendedResource, corev1.NamespaceDefault, 2)
+	})
+
 	It("should publish the additional VFs on ResourceSlices when policy interfaces change", func(ctx SpecContext) {
 		otherCounts := map[string]int{}
 		for _, p := range listDRADriverPods(ctx) {
@@ -574,7 +588,7 @@ var _ = Describe("[sriov] DRA", Ordered, func() {
 		DeferCleanup(func(ctx SpecContext) {
 			Expect(clients.Delete(ctx, net)).To(Succeed())
 		})
-		assertCondition(net, sriovv1.ConditionReady, metav1.ConditionTrue)
+		assertConditionWithContext(ctx, net, sriovv1.ConditionReady, metav1.ConditionTrue)
 
 		claimTemplate := &resourceapi.ResourceClaimTemplate{
 			ObjectMeta: metav1.ObjectMeta{GenerateName: "dra-net-", Namespace: namespaces.Test},
