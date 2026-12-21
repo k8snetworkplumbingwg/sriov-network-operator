@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -xeo pipefail
 
-OCP_VERSION=${OCP_VERSION:-4.22.3}
+OCP_VERSION=${OCP_VERSION:-5.0.4}
 OCP_RELEASE_TYPE=${OCP_RELEASE_TYPE:-stable}
 cluster_name=${CLUSTER_NAME:-ocp-virt}
 domain_name=lab
@@ -154,6 +154,34 @@ if ! $ready; then
     exit 1
 fi
 
+# TODO: Remove this workaround once the CI payload's CNO grants Multus DRA read access.
+# Bind a separate role to the subjects CNO uses for Multus in this cluster.
+multus_subjects=$(kubectl get clusterrolebinding multus-group multus-non-identity-enabled \
+  --ignore-not-found -o json | jq -ce '
+    [.items[] | select(.roleRef.kind == "ClusterRole" and .roleRef.name == "multus") | .subjects[]]
+    | unique | select(length > 0)')
+cat <<EOF | kubectl apply -f -
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: sriov-conformance-multus-dra
+rules:
+# Match the Multus DRA permissions introduced in https://github.com/k8snetworkplumbingwg/multus-cni/pull/1492
+- apiGroups: ["resource.k8s.io"]
+  resources: ["resourceclaims", "resourceclaims/status", "resourceslices"]
+  verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: sriov-conformance-multus-dra
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: sriov-conformance-multus-dra
+subjects: ${multus_subjects}
+EOF
+
 echo "## label cluster workers as sriov capable"
 for ((num=0; num<NUM_OF_WORKERS; num++))
 do
@@ -237,6 +265,7 @@ export OPERATOR_NAMESPACE=$NAMESPACE
 export MULTUS_NAMESPACE="openshift-multus"
 export OPERATOR_EXEC=kubectl
 export CLUSTER_TYPE=openshift
+export CNI_BIN_PATH=${CNI_BIN_PATH:-/var/lib/cni/bin}
 export DEV_MODE=TRUE
 export CLUSTER_HAS_EMULATED_PF=TRUE
 export METRICS_EXPORTER_PROMETHEUS_OPERATOR_ENABLED=true
@@ -375,6 +404,16 @@ done
 
 if [ $retries -eq $MAX_RETRIES ]; then
   echo "Max retries reached waiting for TechPreview MachineConfig rollout. Exiting..."
+  # The EXIT trap deletes the cluster. Preserve the reason for a degraded pool
+  # before teardown, including failures that happen before conformance starts.
+  setup_report_dir="${TEST_REPORT_PATH:-ocp-artifacts}/cluster-setup"
+  mkdir -p "$setup_report_dir"
+  kubectl --request-timeout=10s get nodes -o yaml > "$setup_report_dir/nodes.yaml" 2>&1 || true
+  kubectl --request-timeout=10s get mcp -o yaml > "$setup_report_dir/machineconfigpools.yaml" 2>&1 || true
+  kubectl --request-timeout=10s get clusteroperators -o yaml > "$setup_report_dir/clusteroperators.yaml" 2>&1 || true
+  timeout 60 kubectl --request-timeout=10s logs -n openshift-machine-config-operator \
+    -l k8s-app=machine-config-daemon --all-containers=true --prefix --tail=200 \
+    > "$setup_report_dir/machine-config-daemon.log" 2>&1 || true
   exit 1
 fi
 
@@ -512,8 +551,14 @@ host() {
     -- chroot /host bash -ceu '"$@"; echo MOCK_SMARTNIC_HOST_OK' -- "$@" | tee "$log"
   [[ $(tail -n 1 "$log") == MOCK_SMARTNIC_HOST_OK ]] || fail "Node command failed on $node; see $log"
 }
-  toolkit=$(oc get is -n openshift driver-toolkit -o jsonpath='{.status.tags[?(@.tag=="latest")].items[0].dockerImageReference}')
-  [[ $toolkit == *@sha256:* ]] || fail 'Driver Toolkit digest is unavailable.'
+  toolkit_tag=latest
+  if [[ $kernel == *.el10[._]* ]]; then
+    toolkit_tag=latest-rhel-10
+  fi
+  toolkit=$(oc get is -n openshift driver-toolkit -o json | jq -r --arg tag "$toolkit_tag" '
+    .status.tags[] | select(.tag == $tag) | .items[0].dockerImageReference')
+  [[ $toolkit == *@sha256:* ]] || fail "Driver Toolkit digest is unavailable for tag $toolkit_tag (worker kernel $kernel)."
+  echo "Building mock driver for $kernel with driver-toolkit:$toolkit_tag ($toolkit)"
   registry=$(oc get route -n openshift-image-registry default-route -o jsonpath='{.spec.host}')
   [[ $registry =~ ^[a-zA-Z0-9.-]+$ ]] || fail 'Internal registry route is unavailable.'
   oc create namespace "$ns" --dry-run=client -o yaml | oc apply -f -
@@ -862,11 +907,12 @@ podman rmi -fi ${SRIOV_NETWORK_CONFIG_DAEMON_IMAGE}
 retry_push "${SRIOV_NETWORK_WEBHOOK_IMAGE}"
 podman rmi -fi ${SRIOV_NETWORK_WEBHOOK_IMAGE}
 
-podman logout $registry
-
 echo "## apply CRDs"
-kubectl apply -f $root/config/crd/bases
-
+# Vendored CRDs (DRA DeviceAttributes/SriovResourcePolicy, Multus NAD) live in the
+# Helm chart. The k8s virtual lane installs them via helm; the OCP lane uses
+# deploy-setup and must apply them explicitly or the DRA driver crash-loops
+# watching missing DeviceAttributes/SriovResourcePolicy APIs.
+kubectl apply -f "$root/deployment/sriov-network-operator-chart/crds/"
 
 cat <<EOF | kubectl apply -f -
 apiVersion: sriovnetwork.openshift.io/v1
@@ -900,6 +946,11 @@ if [[ -v LOCAL_SRIOV_DEVICE_PLUGIN_IMAGE ]]; then
   export SRIOV_DEVICE_PLUGIN_IMAGE="image-registry.openshift-image-registry.svc:5000/$NAMESPACE/sriov-network-device-plugin:latest"
 fi
 
+if [[ -v LOCAL_SRIOV_DRA_DRIVER_IMAGE ]]; then
+  podman_tag_and_push "${LOCAL_SRIOV_DRA_DRIVER_IMAGE}" "$registry/$NAMESPACE/dra-driver-sriov:latest"
+  export SRIOV_DRA_DRIVER_IMAGE="image-registry.openshift-image-registry.svc:5000/$NAMESPACE/dra-driver-sriov:latest"
+fi
+
 if [[ -v LOCAL_NETWORK_RESOURCES_INJECTOR_IMAGE ]]; then
   podman_tag_and_push ${LOCAL_NETWORK_RESOURCES_INJECTOR_IMAGE} "$registry/$NAMESPACE/network-resources-injector:latest"
   export NETWORK_RESOURCES_INJECTOR_IMAGE="image-registry.openshift-image-registry.svc:5000/$NAMESPACE/network-resources-injector:latest"
@@ -909,6 +960,8 @@ if [[ -v LOCAL_SRIOV_NETWORK_METRICS_EXPORTER_IMAGE ]]; then
   podman_tag_and_push ${LOCAL_SRIOV_NETWORK_METRICS_EXPORTER_IMAGE} "$registry/$NAMESPACE/sriov-network-metrics-exporter:latest"
   export METRICS_EXPORTER_IMAGE="image-registry.openshift-image-registry.svc:5000/$NAMESPACE/sriov-network-metrics-exporter:latest"
 fi
+
+podman logout "$registry"
 
 echo "## deploying SRIOV Network Operator"
 hack/deploy-setup.sh $NAMESPACE

@@ -75,6 +75,10 @@ spec:
               value: {{ .Values.images.rdmaCni }}
             - name: SRIOV_DEVICE_PLUGIN_IMAGE
               value: {{ .Values.images.sriovDevicePlugin }}
+            - name: SRIOV_DRA_DRIVER_IMAGE
+              value: {{ .Values.images.sriovDraDriver }}
+            - name: DRA_DRIVER_CDI_ROOT
+              value: {{ .Values.draDriver.cdiRoot | default "/var/run/cdi" }}
             - name: NETWORK_RESOURCES_INJECTOR_IMAGE
               value: {{ .Values.images.resourcesInjector }}
             - name: OPERATOR_NAME
@@ -91,6 +95,10 @@ spec:
               value: {{ .Values.operator.metricsExporter.certificates.secretName }}
             - name: METRICS_EXPORTER_KUBE_RBAC_PROXY_IMAGE
               value: {{ .Values.images.metricsExporterKubeRbacProxy }}
+            {{- if .Values.operator.metricsExporter.seLinuxType }}
+            - name: METRICS_EXPORTER_SELINUX_TYPE
+              value: {{ .Values.operator.metricsExporter.seLinuxType | quote }}
+            {{- end }}
             {{- if .Values.operator.externalDrainer.enabled }}
             - name: USE_EXTERNAL_DRAINER
               value: {{ .Values.operator.externalDrainer.enabled | quote }}

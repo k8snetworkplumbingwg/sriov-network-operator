@@ -52,6 +52,9 @@ operator:
   staleNodeStateCleanupDelayMinutes: "30"
   metricsExporter:
     port: "9110"
+    # Optional SELinux type for the metrics-exporter container to access host files.
+    # Leave empty to use the container runtime's default SELinux type.
+    seLinuxType: ""
     certificates:
       secretName: "metrics-exporter-cert"
     prometheusOperator:
@@ -147,10 +150,16 @@ images:
   ovsCni: ghcr.io/k8snetworkplumbingwg/ovs-cni-plugin
   rdmaCni: ghcr.io/k8snetworkplumbingwg/rdma-cni
   sriovDevicePlugin: ghcr.io/k8snetworkplumbingwg/sriov-network-device-plugin
+  sriovDraDriver: ghcr.io/k8snetworkplumbingwg/dra-driver-sriov
   resourcesInjector: ghcr.io/k8snetworkplumbingwg/network-resources-injector
   webhook: ghcr.io/k8snetworkplumbingwg/sriov-network-operator-webhook
   metricsExporter: ghcr.io/k8snetworkplumbingwg/sriov-network-metrics-exporter
   metricsExporterKubeRbacProxy: quay.io/brancz/kube-rbac-proxy:v0.23.0
+
+# DRA Driver configuration (used when dynamicResourceAllocation feature gate is enabled)
+draDriver:
+  # CDI root directory for device specification
+  cdiRoot: "/var/run/cdi"
 
 imagePullSecrets: []
 extraDeploy: []
