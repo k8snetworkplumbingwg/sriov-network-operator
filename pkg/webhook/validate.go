@@ -505,9 +505,9 @@ func validatePfNames(current *sriovnetworkv1.SriovNetworkNodePolicy, previous *s
 					return fmt.Errorf("VF index range in %s is overlapped with existing policy %s", curPf, previous.GetName())
 				}
 
-				// Check for overlapping ranges
+				// Disjoint ranges on this PF; keep checking the other PF pairs.
 				if curRngEnd < preRngSt || curRngSt > preRngEnd {
-					return nil
+					continue
 				}
 				return fmt.Errorf("VF index range in %s is overlapped with existing policy %s", curPf, previous.GetName())
 			}
