@@ -26,7 +26,7 @@ class LaneTopologyTests(unittest.TestCase):
             with self.subTest(lane=filename), tempfile.TemporaryDirectory() as directory:
                 source = (ROOT / "hack" / filename).read_text()
                 start = source.index('cat <<EOF > ./${cluster_name}-plan.yaml')
-                end = source.index("kcli create cluster", start)
+                end = source.index("\nkcli create cluster" if "ocp" in filename else '\npython3 "$SOFTWARE_SRIOV_DIR/kcli-bootstrap.py" create cluster', start)
                 variables = (
                     "cluster_name=lane-test; domain_name=lab; cluster_version=1.37.1; "
                     "OCP_RELEASE_TYPE=stable; OCP_VERSION=5.0.4; NUM_OF_WORKERS=3; "
@@ -45,6 +45,11 @@ class LaneTopologyTests(unittest.TestCase):
                     self.assertEqual(management["type"], "virtio")
                     self.assertEqual(management["numa"], 0)
                     self.assertEqual(management["name"], plan["network"])
+                    if not ocp:
+                        self.assertTrue(worker["software_sriov_bootstrap"])
+                        self.assertEqual(management["nic"], "sriovmgmt0")
+                        self.assertTrue(management["mac"].endswith(":01"))
+                        self.assertEqual(wires[0]["nic"], "sriovext0")
                     self.assertEqual([wire["numa"] for wire in wires], expected_nodes)
                     for index, wire in enumerate(wires):
                         self.assertEqual(wire["type"], "virtio")

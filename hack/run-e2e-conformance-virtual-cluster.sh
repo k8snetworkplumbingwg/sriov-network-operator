@@ -36,12 +36,13 @@ export MULTUS_NAMESPACE="kube-system"
 
 
 check_requirements() {
-  for cmd in kcli podman make go timeout tar sudo; do
+  for cmd in kcli podman make go timeout tar sudo python3; do
     if ! command -v "$cmd" &> /dev/null; then
       echo "$cmd is not available"
       exit 1
     fi
   done
+  python3 -c "import kvirt.cli" || return 1
   if ! sudo -n true; then
     echo 'Passwordless sudo is required for the host registry configuration' >&2
     return 1
@@ -90,16 +91,21 @@ EOF
 
 # A virtio wire carries test traffic; the software module supplies all SR-IOV devices.
 for ((num=0; num<NUM_OF_WORKERS; num++)); do
+  printf -v management_mac '52:54:00:fa:%02x:01' "$num"
   printf -v uplink_mac '52:54:00:fa:%02x:02' "$num"
   cat <<EOF >> ./${cluster_name}-plan.yaml
   - $cluster_name-worker-$num$:
+      software_sriov_bootstrap: true
       nets:
         - name: k8s
           type: virtio
+          mac: $management_mac
+          nic: sriovmgmt0
           numa: 0
         - name: $cluster_name
           type: virtio
           mac: $uplink_mac
+          nic: sriovext0
           noconf: true
           numa: 1
       numcpus: 6
@@ -117,7 +123,7 @@ done
 # All test selectors use the software PF.
 export SRIOV_NODE_AND_DEVICE_NAME_FILTER="^.*:sriov0$"
 
-kcli create cluster generic --paramfile ./${cluster_name}-plan.yaml $cluster_name
+python3 "$SOFTWARE_SRIOV_DIR/kcli-bootstrap.py" create cluster generic --paramfile ./${cluster_name}-plan.yaml $cluster_name
 
 export KUBECONFIG=$HOME/.kcli/clusters/$cluster_name/auth/kubeconfig
 export PATH=$PWD:$PATH

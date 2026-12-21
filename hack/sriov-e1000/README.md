@@ -74,3 +74,13 @@ parameter. Each listed node creates a PCI PF at `facb:00:0N.0`, named `sriovN`,
 with independent policies, native/VFIO VFs, devlink ports, TC flows and a
 `sriovwireN` transport. `tests/smoke-multi-pf.sh` checks independent concurrent
 PF traffic, VLANs, switchdev/TC and VFIO binding in a disposable VM.
+
+The Kubernetes runner invokes kcli through `kcli-bootstrap.py` to MAC-match
+worker cloud-init networking. With NUMA-pinned virtio NICs, Linux can enumerate
+the test wire before management. Matching the planned MACs gives management
+the name `sriovmgmt0` with DHCP and the unconfigured wire `sriovext0`, regardless
+of probe order. This process-local adapter only adjusts workers explicitly
+marked `software_sriov_bootstrap`; the installed kcli is unchanged.
+
+Run `python3 hack/sriov-e1000/tests/test_bootstrap.py` with kcli installed to
+check MAC matching against its actual cloud-init generator.
