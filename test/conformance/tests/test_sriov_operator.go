@@ -1251,6 +1251,56 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 				policy.Spec.ExternallyManaged = true
 			}
 
+			// externalVFsUnitName is the oneshot unit installed on the node by
+			// allocateExternalVFs to create the VFs at boot.
+			const externalVFsUnitName = "sriov-external-test-vfs.service"
+
+			// allocateExternalVFs creates numVfs VFs on the PF. In systemd
+			// configuration mode it also installs a oneshot systemd unit that
+			// re-creates them at boot, ordered before the sriov-config services:
+			// applying a policy drains and reboots the node, manually created
+			// VFs do not survive the reboot, but the boot-time validation of
+			// externally managed policies still expects them.
+			allocateExternalVFs := func(numVfs int) {
+				if systemdConfigMode {
+					unit := fmt.Sprintf(`[Unit]
+Description=Create SR-IOV VFs for the externally managed policy test
+After=systemd-udev-settle.service
+Before=sriov-config.service sriov-config-post-network.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash -c 'echo %d > /sys/class/net/%s/device/sriov_numvfs'
+
+[Install]
+WantedBy=multi-user.target
+`, numVfs, nic.Name)
+					cmd := fmt.Sprintf(`mkdir -p /host/etc/systemd/system/multi-user.target.wants
+cat > /host/etc/systemd/system/%s <<'EOF'
+%sEOF
+ln -s /etc/systemd/system/%s /host/etc/systemd/system/multi-user.target.wants/%s
+`, externalVFsUnitName, unit, externalVFsUnitName, externalVFsUnitName)
+					_, errOutput, err := runCommandOnConfigDaemon(node, "/bin/bash", "-c", cmd)
+					Expect(err).ToNot(HaveOccurred())
+					Expect(errOutput).To(Equal(""))
+				}
+				_, errOutput, err := runCommandOnConfigDaemon(node, "/bin/bash", "-c", fmt.Sprintf("echo %d > /host/sys/class/net/%s/device/sriov_numvfs", numVfs, nic.Name))
+				Expect(err).ToNot(HaveOccurred())
+				Expect(errOutput).To(Equal(""))
+			}
+
+			releaseExternalVFs := func() {
+				if systemdConfigMode {
+					cmd := fmt.Sprintf("rm -f /host/etc/systemd/system/%s /host/etc/systemd/system/multi-user.target.wants/%s",
+						externalVFsUnitName, externalVFsUnitName)
+					_, _, err := runCommandOnConfigDaemon(node, "/bin/bash", "-c", cmd)
+					Expect(err).ToNot(HaveOccurred())
+				}
+				_, errOutput, err := runCommandOnConfigDaemon(node, "/bin/bash", "-c", fmt.Sprintf("echo 0 > /host/sys/class/net/%s/device/sriov_numvfs", nic.Name))
+				Expect(err).ToNot(HaveOccurred())
+				Expect(errOutput).To(Equal(""))
+			}
+
 			execute.BeforeAll(func() {
 				node, nic = sriovInfos.FindOneVfioSriovDevice()
 			})
@@ -1273,9 +1323,7 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 			It("Should create a policy if the number of requested vfs is equal", func() {
 				resourceName := "testexternally" //nolint:goconst
 				By("allocating the 5 virtual functions to the selected device")
-				_, errOutput, err := runCommandOnConfigDaemon(node, "/bin/bash", "-c", fmt.Sprintf("echo 5 > /host/sys/class/net/%s/device/sriov_numvfs", nic.Name))
-				Expect(err).ToNot(HaveOccurred())
-				Expect(errOutput).To(Equal(""))
+				allocateExternalVFs(numVfs)
 
 				By("creating the policy that will use the 5 virtual functions we create manually on the system")
 				Eventually(func() error {
@@ -1293,21 +1341,18 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 				}, 2*time.Minute, time.Second).Should(Equal(int64(numVfs)))
 
 				By("cleaning the manual sriov created")
-				_, errOutput, err = runCommandOnConfigDaemon(node, "/bin/bash", "-c", fmt.Sprintf("echo 0 > /host/sys/class/net/%s/device/sriov_numvfs", nic.Name))
-				Expect(err).ToNot(HaveOccurred())
-				Expect(errOutput).To(Equal(""))
+				releaseExternalVFs()
 			})
 
 			It("Should create a policy if the number of requested vfs is equal and not delete them when the policy is removed", func() {
 				resourceName := "testexternally"
 				var sriovPolicy *sriovv1.SriovNetworkNodePolicy
 				By("allocating the 5 virtual functions to the selected device")
-				_, errOutput, err := runCommandOnConfigDaemon(node, "/bin/bash", "-c", fmt.Sprintf("echo 5 > /host/sys/class/net/%s/device/sriov_numvfs", nic.Name))
-				Expect(err).ToNot(HaveOccurred())
-				Expect(errOutput).To(Equal(""))
+				allocateExternalVFs(numVfs)
 
 				By("creating the policy that will use the 5 virtual functions we create manually on the system")
 				Eventually(func() error {
+					var err error
 					sriovPolicy, err = network.CreateSriovPolicy(clients, "test-policy-", operatorNamespace, nic.Name, node, numVfs, resourceName, "netdevice", externallyManage)
 					return err
 				}, 2*time.Minute, time.Second).ShouldNot(HaveOccurred())
@@ -1340,7 +1385,7 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 				}, 2*time.Minute, time.Second).Should(Equal(int64(0)))
 
 				By("checking the virtual functions are still on the host")
-				output, errOutput, err = runCommandOnConfigDaemon(node, "/bin/bash", "-c", fmt.Sprintf("cat /host/sys/class/net/%s/device/sriov_numvfs", nic.Name))
+				output, errOutput, err := runCommandOnConfigDaemon(node, "/bin/bash", "-c", fmt.Sprintf("cat /host/sys/class/net/%s/device/sriov_numvfs", nic.Name))
 				Expect(err).ToNot(HaveOccurred())
 				Expect(errOutput).To(Equal(""))
 				Expect(output).To(ContainSubstring("5"))
@@ -1351,9 +1396,7 @@ var _ = Describe("[sriov] operator", Ordered, func() {
 				Expect(output).ToNot(Equal("0"))
 
 				By("cleaning the manual sriov created")
-				_, errOutput, err = runCommandOnConfigDaemon(node, "/bin/bash", "-c", fmt.Sprintf("echo 0 > /host/sys/class/net/%s/device/sriov_numvfs", nic.Name))
-				Expect(err).ToNot(HaveOccurred())
-				Expect(errOutput).To(Equal(""))
+				releaseExternalVFs()
 			})
 
 			It("should reset the virtual functions if externallyManaged is false", func() {
