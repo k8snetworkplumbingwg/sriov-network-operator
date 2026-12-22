@@ -337,7 +337,7 @@ After=sriov-config-post-network.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/bash -c '{ echo "===== boot $(date -u +%Y-%m-%dT%H:%M:%S%z) ====="; journalctl -u sriov-config.service -u sriov-config-post-network.service -u sriov-external-test-vfs.service --no-pager -b; cat /etc/sriov-operator/sriov-interface-result.yaml 2>/dev/null; echo; cat /sys/bus/pci/devices/*/sriov_numvfs 2>/dev/null | tr "\n" " "; echo; } >> /var/lib/sriov/boot-debug.log'
+ExecStart=/usr/bin/bash -c '{ echo "===== boot $(date -u +%%Y-%%m-%%dT%%H:%%M:%%S%%z) ====="; journalctl -u sriov-config.service -u sriov-config-post-network.service -u sriov-external-test-vfs.service --no-pager -b; cat /etc/sriov-operator/sriov-interface-result.yaml 2>/dev/null; echo; cat /sys/bus/pci/devices/*/sriov_numvfs 2>/dev/null | tr "\n" " "; echo; } >> /var/lib/sriov/boot-debug.log'
 [Install]
 WantedBy=multi-user.target
 EOF
