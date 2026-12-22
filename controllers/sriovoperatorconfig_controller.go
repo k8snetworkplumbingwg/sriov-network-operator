@@ -679,8 +679,8 @@ func (r *SriovOperatorConfigReconciler) handleSriovOperatorConfigDeletion(ctx co
 		if err != nil {
 			return reconcile.Result{}, err
 		}
-		// Clean up cluster-scoped DRA objects (DeviceClass, ClusterRole/Binding) that
-		// are not garbage-collected when this namespaced config is removed.
+		// Clean up runtime DRA resources, including cluster-scoped DeviceClasses
+		// that cannot be garbage-collected with the namespaced config.
 		if err = cleanupExtendedResourceDeviceClasses(ctx, r.Client); err != nil {
 			logger.Error(err, "Failed to cleanup extended resource DeviceClasses")
 			return reconcile.Result{}, err
