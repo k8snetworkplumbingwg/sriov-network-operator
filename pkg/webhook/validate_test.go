@@ -748,6 +748,21 @@ func TestValidatePoliciesWithDifferentNumVfForTheSameResourceAndTheSameRootDevic
 	g.Expect(err).To(MatchError("root device 0000:86:00.1 is overlapped with existing policy previousPolicy"))
 }
 
+func TestValidateDRAResourcePoliciesAllowsRollingNADUpdate(t *testing.T) {
+	config, candidate := setupDRANetFilterValidation(t)
+	client = fake.NewClientBuilder().WithScheme(vars.Scheme).WithObjects(config).Build()
+	candidate.Spec.NicSelector = SriovNetworkNicSelector{PfNames: []string{"ens803f1"}}
+	candidate.Spec.NetworkAttachmentDefinitionRef = &NetworkAttachmentDefinitionReference{Name: "blue"}
+	peer := candidate.DeepCopy()
+	peer.Name = "peer"
+	candidate.Spec.NetworkAttachmentDefinitionRef.Name = "green"
+	peers := &SriovNetworkNodePolicyList{Items: []SriovNetworkNodePolicy{*peer}}
+	g := NewGomegaWithT(t)
+	g.Expect(validateDRAResourcePolicies(candidate, peers)).To(Succeed())
+	candidate.Spec.NetworkAttachmentDefinitionRef.Name = "invalid_name"
+	g.Expect(validateDRAResourcePolicies(candidate, peers)).To(MatchError(ContainSubstring("NAD name")))
+}
+
 func TestValidateDRAResourceNameCollision(t *testing.T) {
 	for _, draEnabled := range []bool{false, true} {
 		t.Run(fmt.Sprintf("DRA enabled=%t", draEnabled), func(t *testing.T) {

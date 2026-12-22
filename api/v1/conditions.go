@@ -22,6 +22,9 @@ import (
 
 // Condition types used across SR-IOV Network Operator CRDs
 const (
+	// ConditionNetworkAttachmentMappingPublished reports publication in DeviceAttributes.
+	ConditionNetworkAttachmentMappingPublished = "NetworkAttachmentMappingPublished"
+
 	// ConditionProgressing indicates that the resource is being actively reconciled
 	ConditionProgressing = "Progressing"
 
@@ -67,6 +70,15 @@ const (
 	ReasonPolicyReady          = "PolicyReady"
 	ReasonPolicyIgnored        = "PolicyIgnored"
 	ReasonConfigurationBlocked = "ConfigurationBlocked"
+
+	// ReasonMappingDeclared indicates that this policy declares the NAD reference published in the pool’s DeviceAttributes.
+	ReasonMappingDeclared = "Declared"
+	// ReasonMappingInherited indicates that another policy in the pool declares the published NAD reference.
+	ReasonMappingInherited = "Inherited"
+	// ReasonMappingPendingPublication indicates that the pool has a resolved reference and its managed DeviceAttributes have yet to reflect it.
+	ReasonMappingPendingPublication = "PendingPublication"
+	// ReasonMappingConflictingReferences indicates that policies sharing the pool declare different NAD names or namespaces.
+	ReasonMappingConflictingReferences = "ConflictingReferences"
 
 	// Reasons for pool
 	ReasonPoolConfigReady           = "PoolConfigReady"

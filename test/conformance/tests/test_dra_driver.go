@@ -28,7 +28,9 @@ import (
 
 	sriovdrav1alpha1 "github.com/k8snetworkplumbingwg/dra-driver-sriov/pkg/api/sriovdra/v1alpha1"
 	configapi "github.com/k8snetworkplumbingwg/dra-driver-sriov/pkg/api/virtualfunction/v1alpha1"
+	draconsts "github.com/k8snetworkplumbingwg/dra-driver-sriov/pkg/consts"
 	nadv1 "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/apis/k8s.cni.cncf.io/v1"
+	securityv1 "github.com/openshift/api/security/v1"
 
 	sriovv1 "github.com/k8snetworkplumbingwg/sriov-network-operator/api/v1"
 	"github.com/k8snetworkplumbingwg/sriov-network-operator/pkg/consts"
@@ -96,9 +98,15 @@ func listDRADriverPods(ctx context.Context) []corev1.Pod {
 }
 
 func countAdvertisedDRADevices(ctx context.Context, nodeName, resourceAttribute string) (int, error) {
+	devices, err := advertisedDRADevices(ctx, nodeName, resourceAttribute)
+	return len(devices), err
+}
+
+// Devices are keyed by the pool and device names recorded in claim allocations.
+func advertisedDRADevices(ctx context.Context, nodeName, resourceAttribute string) (map[string]resourceapi.Device, error) {
 	list := &resourceapi.ResourceSliceList{}
 	if err := clients.List(ctx, list); err != nil {
-		return 0, err
+		return nil, err
 	}
 
 	// During a pool update the driver may publish the old and new generations together.
@@ -114,7 +122,7 @@ func countAdvertisedDRADevices(ctx context.Context, nodeName, resourceAttribute 
 		}
 	}
 
-	count := 0
+	devices := map[string]resourceapi.Device{}
 	attrKey := resourceapi.QualifiedName(consts.DRAResourceNameAttributeKey)
 	for i := range list.Items {
 		slice := &list.Items[i]
@@ -126,10 +134,10 @@ func countAdvertisedDRADevices(ctx context.Context, nodeName, resourceAttribute 
 			if !ok || attr.StringValue == nil || *attr.StringValue != resourceAttribute {
 				continue
 			}
-			count++
+			devices[slice.Spec.Pool.Name+"/"+device.Name] = device
 		}
 	}
-	return count, nil
+	return devices, nil
 }
 
 func draSliceForNode(slice *resourceapi.ResourceSlice, nodeName string) bool {
@@ -178,15 +186,8 @@ func waitForDRAProviderSwitch(ctx context.Context, draEnabled bool) {
 	}).WithTimeout(waitingTime).WithPolling(5 * time.Second).Should(Succeed())
 }
 
-// testDRAVFIOExtendedResource runs after the advertisement tests, before the
-// ordered suite removes the policy and switches back to the device plugin.
-func testDRAVFIOExtendedResource(ctx SpecContext, policyName string) {
-	class := &resourceapi.DeviceClass{}
-	Expect(clients.Get(ctx, runtimeclient.ObjectKey{Name: sriovv1.ResourceNameToDeviceClassName(draResourceName)}, class)).To(Succeed())
-	if class.Spec.ExtendedResourceName == nil {
-		Skip("DRAExtendedResource is not enabled in the API server")
-	}
-	extendedResource := *class.Spec.ExtendedResourceName
+func configureDRAVFIO(ctx SpecContext, policy *sriovv1.SriovNetworkNodePolicy) string {
+	GinkgoHelper()
 	infos, err := cluster.DiscoverSriov(clients, operatorNamespace)
 	Expect(err).NotTo(HaveOccurred())
 	worker, nic := infos.FindOneVfioSriovDevice()
@@ -198,24 +199,54 @@ func testDRAVFIOExtendedResource(ctx SpecContext, policyName string) {
 	hostname := node.Labels[corev1.LabelHostname]
 	Expect(hostname).NotTo(BeEmpty())
 
-	By("Configuring a VFIO resource through the existing DRA policy")
+	policy.Spec.DeviceType = consts.DeviceTypeVfioPci
+	policy.Spec.NumVfs = 1
+	policy.Spec.NodeSelector = map[string]string{corev1.LabelHostname: hostname}
+	policy.Spec.NicSelector = sriovv1.SriovNetworkNicSelector{PfNames: []string{nic.Name}}
+
+	return worker
+}
+
+func waitForDRAVFIOClass(ctx SpecContext, className string) {
+	GinkgoHelper()
+	class := &resourceapi.DeviceClass{}
 	Eventually(ctx, func(g Gomega) {
-		policy := &sriovv1.SriovNetworkNodePolicy{}
-		g.Expect(clients.Get(ctx, runtimeclient.ObjectKey{Namespace: operatorNamespace, Name: policyName}, policy)).To(Succeed())
-		policy.Spec.DeviceType = consts.DeviceTypeVfioPci
-		policy.Spec.NumVfs = 1
-		policy.Spec.NodeSelector = map[string]string{corev1.LabelHostname: hostname}
-		policy.Spec.NicSelector = sriovv1.SriovNetworkNicSelector{PfNames: []string{nic.Name}}
-		g.Expect(clients.Update(ctx, policy)).To(Succeed())
-	}).WithTimeout(time.Minute).WithPolling(time.Second).Should(Succeed())
-	WaitForSRIOVStable()
-	Eventually(ctx, func(g Gomega) {
-		g.Expect(clients.Get(ctx, runtimeclient.ObjectKey{Name: class.Name}, class)).To(Succeed())
+		g.Expect(clients.Get(ctx, runtimeclient.ObjectKey{Name: className}, class)).To(Succeed())
 		g.Expect(class.Spec.Config).To(HaveLen(1))
 		g.Expect(class.Spec.Config[0].Opaque).NotTo(BeNil())
 		decoded, err := runtime.Decode(configapi.Decoder, class.Spec.Config[0].Opaque.Parameters.Raw)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(decoded.(*configapi.VfConfig).Driver).To(Equal(consts.DeviceTypeVfioPci))
+	}).WithTimeout(waitingTime).WithPolling(5 * time.Second).Should(Succeed())
+}
+
+func deleteDRAConsumer(ctx SpecContext, consumer *corev1.Pod) {
+	GinkgoHelper()
+	Expect(runtimeclient.IgnoreNotFound(clients.Delete(ctx, consumer))).To(Succeed())
+	Eventually(ctx, func(g Gomega) {
+		err := clients.Get(ctx, runtimeclient.ObjectKeyFromObject(consumer), &corev1.Pod{})
+		g.Expect(errors.IsNotFound(err)).To(BeTrue(), "waiting for pod %s to be deleted, got %v", consumer.Name, err)
+	}).WithTimeout(waitingTime).WithPolling(time.Second).Should(Succeed())
+}
+
+// testDRAVFIOExtendedResource runs after the advertisement tests, before the
+// ordered suite removes the policy and switches back to the device plugin.
+func testDRAVFIOExtendedResource(ctx SpecContext, policyName string) {
+	class := &resourceapi.DeviceClass{}
+	Expect(clients.Get(ctx, runtimeclient.ObjectKey{Name: sriovv1.ResourceNameToDeviceClassName(draResourceName)}, class)).To(Succeed())
+	if class.Spec.ExtendedResourceName == nil {
+		Skip("DRAExtendedResource is not enabled in the API server")
+	}
+	extendedResource := *class.Spec.ExtendedResourceName
+	By("Configuring a VFIO resource through the existing DRA policy")
+	policy := &sriovv1.SriovNetworkNodePolicy{}
+	Expect(clients.Get(ctx, runtimeclient.ObjectKey{Namespace: operatorNamespace, Name: policyName}, policy)).To(Succeed())
+	original := policy.DeepCopy()
+	worker := configureDRAVFIO(ctx, policy)
+	Expect(clients.Patch(ctx, policy, runtimeclient.MergeFrom(original))).To(Succeed())
+	WaitForSRIOVStable()
+	waitForDRAVFIOClass(ctx, class.Name)
+	Eventually(ctx, func(g Gomega) {
 		count, err := countAdvertisedDRADevices(ctx, worker, extendedResource)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(count).To(Equal(1))
@@ -223,19 +254,14 @@ func testDRAVFIOExtendedResource(ctx SpecContext, policyName string) {
 
 	By("Requesting a VF through limits without an explicit claim or privileged access")
 	consumer := pod.GetDefinition()
-	consumer.Spec.NodeSelector = map[string]string{corev1.LabelHostname: hostname}
+	consumer.Spec.NodeSelector = policy.Spec.NodeSelector
 	consumer.Spec.Containers[0].SecurityContext = &corev1.SecurityContext{Privileged: ptr.To(false)}
 	consumer.Spec.Containers[0].Resources = corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceName(extendedResource): resource.MustParse("1")},
 		Limits:   corev1.ResourceList{corev1.ResourceName(extendedResource): resource.MustParse("1")},
 	}
 	Expect(clients.Create(ctx, consumer)).To(Succeed())
-	DeferCleanup(func(ctx SpecContext) {
-		Expect(clients.Delete(ctx, consumer)).To(Succeed())
-		Eventually(ctx, func() bool {
-			return errors.IsNotFound(clients.Get(ctx, runtimeclient.ObjectKeyFromObject(consumer), &corev1.Pod{}))
-		}).WithTimeout(waitingTime).WithPolling(time.Second).Should(BeTrue())
-	})
+	DeferCleanup(deleteDRAConsumer, consumer)
 	Eventually(ctx, func(g Gomega) {
 		g.Expect(clients.Get(ctx, runtimeclient.ObjectKeyFromObject(consumer), consumer)).To(Succeed())
 		g.Expect(pod.AssertContainerReady(*consumer, consumer.Spec.Containers[0].Name)).To(Succeed())
@@ -251,6 +277,12 @@ func testDRAVFIOExtendedResource(ctx SpecContext, policyName string) {
 		HaveField("DeviceConfiguration.Opaque.Driver", consts.DRADriverBaseDeviceClassName),
 	)))
 
+	checkDRAVFIODevices(ctx, consumer, claim)
+}
+
+func checkDRAVFIODevices(ctx SpecContext, consumer *corev1.Pod, claim *resourceapi.ResourceClaim) {
+	GinkgoHelper()
+	worker := consumer.Spec.NodeName
 	By("Checking the claim CDI specification includes both VFIO character devices")
 	cdiRoot := ""
 	for _, driverPod := range listDRADriverPods(ctx) {
@@ -390,7 +422,7 @@ var _ = Describe("[sriov] DRA", Ordered, func() {
 		By(fmt.Sprintf("Using device %s on node %s", nic.Name, node))
 
 		deviceClassName = sriovv1.ResourceNameToDeviceClassName(draResourceName)
-		deviceAttrsName = deviceClassName + "-attrs"
+		deviceAttrsName = sriovv1.DeviceAttributesName(deviceClassName)
 
 		// Enable DRA before creating a SriovNetworkNodePolicy. Nodes with no
 		// interfaces are unblocked, so the DRA driver leaves Init without a policy.
@@ -515,6 +547,150 @@ var _ = Describe("[sriov] DRA", Ordered, func() {
 		}
 	})
 
+	DescribeTable("automatic Multus attachment", func(ctx SpecContext, refNamespace string, count int, deviceType string) {
+		nadNamespace := refNamespace
+		if nadNamespace == "" {
+			nadNamespace = namespaces.Test
+		}
+		By("Creating the SR-IOV network in " + nadNamespace)
+		network := &sriovv1.SriovNetwork{
+			ObjectMeta: metav1.ObjectMeta{GenerateName: "test-dra-auto-", Namespace: operatorNamespace},
+			Spec:       sriovv1.SriovNetworkSpec{ResourceName: draResourceName, NetworkNamespace: nadNamespace},
+		}
+		Expect(clients.Create(ctx, network)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) { Expect(clients.Delete(ctx, network)).To(Succeed()) })
+		assertConditionWithContext(ctx, network, sriovv1.ConditionReady, metav1.ConditionTrue)
+
+		By("Binding the resource pool to the network")
+		policy := &sriovv1.SriovNetworkNodePolicy{}
+		Expect(clients.Get(ctx, runtimeclient.ObjectKey{Namespace: operatorNamespace, Name: policyName}, policy)).To(Succeed())
+		original := policy.DeepCopy()
+		worker := node
+		if deviceType == consts.DeviceTypeVfioPci {
+			worker = configureDRAVFIO(ctx, policy)
+		}
+		policy.Spec.NetworkAttachmentDefinitionRef = &sriovv1.NetworkAttachmentDefinitionReference{Name: network.Name, Namespace: refNamespace}
+		Expect(clients.Patch(ctx, policy, runtimeclient.MergeFrom(original))).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) {
+			restored := policy.DeepCopy()
+			restored.Spec = original.Spec
+			Expect(clients.Patch(ctx, restored, runtimeclient.MergeFrom(policy))).To(Succeed())
+			if deviceType == consts.DeviceTypeVfioPci {
+				WaitForSRIOVStable()
+			}
+		})
+		if deviceType == consts.DeviceTypeVfioPci {
+			WaitForSRIOVStable()
+			waitForDRAVFIOClass(ctx, deviceClassName)
+		}
+
+		By("Waiting for ResourceSlices to advertise the mapping before requesting VFs")
+		var devices map[string]resourceapi.Device
+		Eventually(ctx, func(g Gomega) {
+			var err error
+			devices, err = advertisedDRADevices(ctx, worker, extendedResource)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(devices).To(HaveLen(policy.Spec.NumVfs))
+			for _, device := range devices {
+				g.Expect(device.Attributes[draconsts.AttributeNetAttachDefName].StringValue).To(HaveValue(Equal(network.Name)))
+				namespace, found := device.Attributes[draconsts.AttributeNetAttachDefNamespace]
+				if refNamespace == "" {
+					g.Expect(found).To(BeFalse(), "unexpected advertised NAD namespace")
+				} else {
+					g.Expect(namespace.StringValue).To(HaveValue(Equal(refNamespace)))
+				}
+			}
+		}).WithTimeout(waitingTime).WithPolling(time.Second).Should(Succeed())
+
+		By("Creating a claim template and a pod without a Multus network selection")
+		template := &resourceapi.ResourceClaimTemplate{ObjectMeta: metav1.ObjectMeta{GenerateName: "auto-vf-", Namespace: namespaces.Test}}
+		template.Spec.Spec.Devices.Requests = []resourceapi.DeviceRequest{{
+			Name: "vf", Exactly: &resourceapi.ExactDeviceRequest{DeviceClassName: deviceClassName, Count: int64(count)},
+		}}
+		Expect(clients.Create(ctx, template)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) { Expect(clients.Delete(ctx, template)).To(Succeed()) })
+
+		consumer := pod.GetDefinition()
+		consumer.Spec.Containers[0].SecurityContext.Capabilities.Add = nil
+		if isOpenShiftCluster(ctx) {
+			// Admit the pod with the SCC available when the driver patches its
+			// annotations. The test admin can otherwise get anyuid defaults.
+			consumer.Annotations = map[string]string{securityv1.RequiredSCCAnnotation: "restricted-v2"}
+		}
+		// Allow kubelet to tear down the sandbox before the next spec reuses its VFs.
+		consumer.Spec.TerminationGracePeriodSeconds = ptr.To[int64](30)
+		consumer.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "vf", ResourceClaimTemplateName: ptr.To(template.Name)}}
+		consumer.Spec.Containers[0].Resources.Claims = []corev1.ResourceClaim{{Name: "vf"}}
+		Expect(consumer.Annotations).NotTo(HaveKey(nadv1.NetworkAttachmentAnnot))
+		Expect(clients.Create(ctx, consumer)).To(Succeed())
+		DeferCleanup(deleteDRAConsumer, consumer)
+
+		By("Waiting for the consumer to be running and ready")
+		Eventually(ctx, func(g Gomega) {
+			g.Expect(clients.Get(ctx, runtimeclient.ObjectKeyFromObject(consumer), consumer)).To(Succeed())
+			g.Expect(pod.AssertContainerReady(*consumer, consumer.Spec.Containers[0].Name)).To(Succeed())
+		}).WithTimeout(waitingTime).WithPolling(time.Second).Should(Succeed())
+
+		By("Checking the driver's automatic Multus selections")
+		var selections []nadv1.NetworkSelectionElement
+		Expect(json.Unmarshal([]byte(consumer.Annotations[nadv1.NetworkAttachmentAnnot]), &selections)).To(Succeed())
+		Expect(selections).To(HaveLen(count))
+		var interfaces []string
+		for _, selection := range selections {
+			Expect(selection.Name).To(Equal(network.Name))
+			Expect(selection.Namespace).To(Equal(nadNamespace))
+			Expect(selection.InterfaceRequest).NotTo(BeEmpty())
+			Expect(interfaces).NotTo(ContainElement(selection.InterfaceRequest))
+			interfaces = append(interfaces, selection.InterfaceRequest)
+		}
+
+		By("Checking the allocated VFs against the advertised devices")
+		Expect(consumer.Status.ResourceClaimStatuses).To(HaveLen(1))
+		claimName := consumer.Status.ResourceClaimStatuses[0].ResourceClaimName
+		Expect(claimName).NotTo(BeNil())
+		claim := &resourceapi.ResourceClaim{}
+		Expect(clients.Get(ctx, runtimeclient.ObjectKey{Namespace: consumer.Namespace, Name: *claimName}, claim)).To(Succeed())
+		Expect(claim.Status.Allocation).NotTo(BeNil())
+		allocations := claim.Status.Allocation.Devices.Results
+		Expect(allocations).To(HaveLen(count))
+		var allocatedPCI []string
+		for _, allocation := range allocations {
+			Expect(allocation.Driver).To(Equal(consts.DRADriverBaseDeviceClassName))
+			pci := devices[allocation.Pool+"/"+allocation.Device].Attributes["k8s.cni.cncf.io/deviceID"].StringValue
+			Expect(pci).To(HaveValue(Not(BeEmpty())))
+			allocatedPCI = append(allocatedPCI, *pci)
+		}
+
+		if deviceType == consts.DeviceTypeVfioPci {
+			checkDRAVFIODevices(ctx, consumer, claim)
+			return
+		}
+
+		By("Checking the Multus interface names and PCI addresses against the allocation")
+		var statuses []nadv1.NetworkStatus
+		Expect(json.Unmarshal([]byte(consumer.Annotations[nadv1.NetworkStatusAnnot]), &statuses)).To(Succeed())
+		var attachedPCI, attachedInterfaces []string
+		for _, status := range statuses {
+			if status.Name == nadNamespace+"/"+network.Name {
+				Expect(status.DeviceInfo).NotTo(BeNil(), "missing device-info for %s on %s", status.Interface, status.Name)
+				Expect(status.DeviceInfo.Pci).NotTo(BeNil())
+				attachedPCI = append(attachedPCI, status.DeviceInfo.Pci.PciAddress)
+				attachedInterfaces = append(attachedInterfaces, status.Interface)
+			}
+		}
+		Expect(attachedInterfaces).To(ConsistOf(interfaces))
+		Expect(attachedPCI).To(ConsistOf(allocatedPCI))
+		By("Checking each selected interface inside the consumer pod")
+		for _, name := range interfaces {
+			_, stderr, err := pod.ExecCommandWithContext(ctx, clients, consumer, "ip", "link", "show", "dev", name)
+			Expect(err).NotTo(HaveOccurred(), "checking %s in pod %s: %s", name, consumer.Name, stderr)
+		}
+	},
+		Entry("should automatically attach one VF using the claim namespace", "", 1, consts.DeviceTypeNetDevice),
+		Entry("should automatically attach two VFs using a NAD in another namespace", corev1.NamespaceDefault, 2, consts.DeviceTypeNetDevice),
+		Entry("should automatically attach a VFIO device using the claim namespace", "", 1, consts.DeviceTypeVfioPci),
+	)
+
 	It("should publish the additional VFs on ResourceSlices when policy interfaces change", func(ctx SpecContext) {
 		otherCounts := map[string]int{}
 		for _, p := range listDRADriverPods(ctx) {
@@ -574,7 +750,7 @@ var _ = Describe("[sriov] DRA", Ordered, func() {
 		DeferCleanup(func(ctx SpecContext) {
 			Expect(clients.Delete(ctx, net)).To(Succeed())
 		})
-		assertCondition(net, sriovv1.ConditionReady, metav1.ConditionTrue)
+		assertConditionWithContext(ctx, net, sriovv1.ConditionReady, metav1.ConditionTrue)
 
 		claimTemplate := &resourceapi.ResourceClaimTemplate{
 			ObjectMeta: metav1.ObjectMeta{GenerateName: "dra-net-", Namespace: namespaces.Test},
@@ -604,12 +780,7 @@ var _ = Describe("[sriov] DRA", Ordered, func() {
 		}}
 		consumer.Spec.Containers[0].Resources.Claims = []corev1.ResourceClaim{{Name: "vf"}}
 		Expect(clients.Create(ctx, consumer)).To(Succeed())
-		DeferCleanup(func(ctx SpecContext) {
-			Expect(clients.Delete(ctx, consumer)).To(Succeed())
-			Eventually(ctx, func() bool {
-				return errors.IsNotFound(clients.Get(ctx, runtimeclient.ObjectKeyFromObject(consumer), &corev1.Pod{}))
-			}).WithTimeout(waitingTime).WithPolling(time.Second).Should(BeTrue())
-		})
+		DeferCleanup(deleteDRAConsumer, consumer)
 
 		pf := getInterfaceFromNodeStateByPciAddress(node, nic.PciAddress)
 		Eventually(ctx, func(g Gomega) {
@@ -697,12 +868,7 @@ var _ = Describe("[sriov] DRA", Ordered, func() {
 		Expect(clients.Create(ctx, consumer)).To(Succeed())
 		// Cleanup runs after the eviction assertion, and also handles a failed drain.
 		// Register it after claim cleanup so the pod is removed first.
-		DeferCleanup(func(ctx SpecContext) {
-			Expect(runtimeclient.IgnoreNotFound(clients.Delete(ctx, consumer))).To(Succeed())
-			Eventually(ctx, func() bool {
-				return errors.IsNotFound(clients.Get(ctx, runtimeclient.ObjectKeyFromObject(consumer), &corev1.Pod{}))
-			}).WithTimeout(waitingTime).WithPolling(time.Second).Should(BeTrue())
-		})
+		DeferCleanup(deleteDRAConsumer, consumer)
 		Eventually(ctx, func(g Gomega) {
 			g.Expect(clients.Get(ctx, runtimeclient.ObjectKeyFromObject(consumer), consumer)).To(Succeed())
 			g.Expect(pod.AssertContainerReady(*consumer, consumer.Spec.Containers[0].Name)).To(Succeed())
