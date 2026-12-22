@@ -16,9 +16,18 @@ validate_mock_driver_repo() {
   }
 }
 
+validate_mock_driver_ref() {
+  [[ -z $1 || $1 =~ ^[0-9a-f]{40}$ ]] || {
+    echo 'Mock driver ref must be a full commit SHA.' >&2
+    return 1
+  }
+}
+
 fetch_mock_driver_source() {
-  local repo=$1 source_dir=$2
+  local repo=$1 source_dir=$2 ref=${3:-main}
   if [[ ! -d $source_dir ]]; then
-    git clone --depth 1 --single-branch --branch main -- "$repo" "$source_dir"
+    # The mock driver repository is small; a full clone keeps a pinned ref reachable.
+    git clone --quiet -- "$repo" "$source_dir"
+    git -C "$source_dir" checkout --quiet --detach "$ref"
   fi
 }
