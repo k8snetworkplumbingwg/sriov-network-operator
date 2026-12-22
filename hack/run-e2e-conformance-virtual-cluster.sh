@@ -345,13 +345,6 @@ ln -s /etc/systemd/system/sriov-config-boot-debug.service /etc/systemd/system/mu
 UNIT
 }
 
-if [[ ${CONFIGURATION_MODE:-daemon} == systemd ]]; then
-  install_boot_debug_unit $cluster_name-ctlplane-0
-  for ((num=0; num<NUM_OF_WORKERS; num++)); do
-    install_boot_debug_unit "$cluster_name-worker-$num"
-  done
-fi
-
 # Attest the native secondary and mock third NICs, then resolve their exact MACs.
 # Never choose a PF by interface order or vendor ID: management can also use igb.
 function setup_mock_smartnic() {
@@ -425,6 +418,12 @@ fi
 kubectl patch  -n ${MULTUS_NAMESPACE} ds/kube-multus-ds --type=json -p='[{"op": "replace", "path": "/spec/template/spec/initContainers/0/command", "value":["cp", "-f","/usr/src/multus-cni/bin/multus-shim", "/host/opt/cni/bin/multus-shim"]}]'
 
 kubectl create namespace container-registry
+
+if [[ ${CONFIGURATION_MODE:-daemon} == systemd ]]; then
+  for ((num=0; num<NUM_OF_WORKERS; num++)); do
+    install_boot_debug_unit "$cluster_name-worker-$num"
+  done
+fi
 
 echo "## deploy internal registry"
 cat <<EOF | kubectl apply -f -
