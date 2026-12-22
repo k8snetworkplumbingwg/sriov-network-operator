@@ -1270,7 +1270,10 @@ Before=sriov-config.service sriov-config-post-network.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/bash -c 'echo %d > /sys/class/net/%s/device/sriov_numvfs'
+ExecStart=/usr/bin/bash -c 'i=0; while [ ! -e /sys/class/net/%[2]s/device/sriov_numvfs ] && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done; echo %[1]d > /sys/class/net/%[2]s/device/sriov_numvfs'
+ExecStartPost=/usr/bin/bash -c 'cat /sys/class/net/%[2]s/device/sriov_numvfs'
+StandardOutput=journal+console
+StandardError=journal+console
 
 [Install]
 WantedBy=multi-user.target
@@ -1324,6 +1327,7 @@ ln -s /etc/systemd/system/%s /host/etc/systemd/system/multi-user.target.wants/%s
 				resourceName := "testexternally" //nolint:goconst
 				By("allocating the 5 virtual functions to the selected device")
 				allocateExternalVFs(numVfs)
+				DeferCleanup(releaseExternalVFs)
 
 				By("creating the policy that will use the 5 virtual functions we create manually on the system")
 				Eventually(func() error {
@@ -1339,9 +1343,6 @@ ln -s /etc/systemd/system/%s /host/etc/systemd/system/multi-user.target.wants/%s
 					allocatable, _ := resNum.AsInt64()
 					return allocatable
 				}, 2*time.Minute, time.Second).Should(Equal(int64(numVfs)))
-
-				By("cleaning the manual sriov created")
-				releaseExternalVFs()
 			})
 
 			It("Should create a policy if the number of requested vfs is equal and not delete them when the policy is removed", func() {
@@ -1349,6 +1350,7 @@ ln -s /etc/systemd/system/%s /host/etc/systemd/system/multi-user.target.wants/%s
 				var sriovPolicy *sriovv1.SriovNetworkNodePolicy
 				By("allocating the 5 virtual functions to the selected device")
 				allocateExternalVFs(numVfs)
+				DeferCleanup(releaseExternalVFs)
 
 				By("creating the policy that will use the 5 virtual functions we create manually on the system")
 				Eventually(func() error {
@@ -1394,9 +1396,6 @@ ln -s /etc/systemd/system/%s /host/etc/systemd/system/multi-user.target.wants/%s
 				output, _, err = runCommandOnConfigDaemon(node, "/bin/bash", "-c", "ls /host/etc/sriov-operator/pci/ | wc -l")
 				Expect(err).ToNot(HaveOccurred())
 				Expect(output).ToNot(Equal("0"))
-
-				By("cleaning the manual sriov created")
-				releaseExternalVFs()
 			})
 
 			It("should reset the virtual functions if externallyManaged is false", func() {
