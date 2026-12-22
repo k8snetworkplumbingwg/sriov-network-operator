@@ -624,6 +624,70 @@ func TestValidatePolicyForNodePolicyWithOverlappedVfRange(t *testing.T) {
 	g.Expect(err).To(MatchError(ContainSubstring(fmt.Sprintf("VF index range in %s is overlapped with existing policy %s", policy.Spec.NicSelector.PfNames[0], appliedPolicy.ObjectMeta.Name))))
 }
 
+func TestValidatePolicyForNodePolicyWithWholePfOverlappingVfRange(t *testing.T) {
+	// A PF name without a VF range selects all the VFs on the PF, so it
+	// overlaps with any VF range configured on the same PF by another policy.
+	testCases := []struct {
+		name        string
+		currentPfs  []string
+		previousPfs []string
+		overlapPf   string
+	}{
+		{
+			name:        "whole PF overlaps an existing VF range",
+			currentPfs:  []string{"ens803f1"},
+			previousPfs: []string{"ens803f1#0-2"},
+			overlapPf:   "ens803f1",
+		},
+		{
+			name:        "VF range overlaps an existing whole PF",
+			currentPfs:  []string{"ens803f1#2-2"},
+			previousPfs: []string{"ens803f1"},
+			overlapPf:   "ens803f1#2-2",
+		},
+		{
+			name:        "whole PF overlap after a disjoint VF range on another PF",
+			currentPfs:  []string{"ens803f0#0-1", "ens803f1"},
+			previousPfs: []string{"ens803f0#2-3", "ens803f1#0-2"},
+			overlapPf:   "ens803f1",
+		},
+		{
+			name:        "VF range overlap after a disjoint VF range on another PF",
+			currentPfs:  []string{"ens803f0#0-1", "ens803f1#1-1"},
+			previousPfs: []string{"ens803f0#2-3", "ens803f1#0-2"},
+			overlapPf:   "ens803f1#1-1",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			appliedPolicy := newNodePolicy()
+			appliedPolicy.Spec.NicSelector.PfNames = tc.previousPfs
+			policy := &SriovNetworkNodePolicy{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "p0",
+				},
+				Spec: SriovNetworkNodePolicySpec{
+					DeviceType: "netdevice",
+					NicSelector: SriovNetworkNicSelector{
+						PfNames: tc.currentPfs,
+						Vendor:  "8086",
+					},
+					NodeSelector: map[string]string{
+						"feature.node.kubernetes.io/network-sriov.capable": "true",
+					},
+					NumVfs:       63,
+					Priority:     99,
+					ResourceName: "p0",
+				},
+			}
+			err := validatePolicyForNodePolicy(policy, appliedPolicy, nil)
+			g.Expect(err).To(MatchError(ContainSubstring(fmt.Sprintf("VF index range in %s is overlapped with existing policy %s", tc.overlapPf, appliedPolicy.Name))))
+		})
+	}
+}
+
 func TestValidatePolicyForNodeStateWithUpdatedExistingVfRange(t *testing.T) {
 	appliedPolicy := newNodePolicy()
 	policy := &SriovNetworkNodePolicy{
