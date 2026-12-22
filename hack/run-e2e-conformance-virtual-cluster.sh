@@ -296,16 +296,10 @@ systemctl enable --now load-br-netfilter
 
 systemctl restart NetworkManager
 
-echo 'GRUB_TIMEOUT=1
-GRUB_DISTRIBUTOR="$(sed 's, release .*$,,g' /etc/system-release)"
-GRUB_DEFAULT=saved
-GRUB_DISABLE_SUBMENU=true
-GRUB_TERMINAL_OUTPUT="console"
-GRUB_CMDLINE_LINUX="console=ttyS0,115200n8 no_timer_check intel_iommu=on iommu=pt net.ifnames=0 hugepagesz=2M hugepages=16 crashkernel=1G-4G:192M,4G-64G:256M,64G-:512M"
-GRUB_DISABLE_RECOVERY="true"
-GRUB_ENABLE_BLSCFG=true' > /etc/default/grub
-
-grub2-mkconfig -o /boot/grub2/grub.cfg
+# grub2-mkconfig does not update the BLS entries that actually boot the
+# kernel on current CentOS Stream 9 images, so update the default entry with
+# grubby (the same mechanism the operator's kargs.sh uses).
+grubby --update-kernel=DEFAULT --args='intel_iommu=on iommu=pt net.ifnames=0 hugepagesz=2M hugepages=16'
 
 EOF
 
@@ -382,7 +376,7 @@ fetch_mock_driver_source "$repo" "$checkout" "$ref"
 git -C "$checkout" rev-parse HEAD
 "$checkout/scripts/setup-worker.sh" --pf "$pf" --emulated-pf
 WORKER
-  } | timeout 900 kcli ssh "$vm" "sudo --preserve-env=SSH_CONNECTION bash -s -- $args"
+  } | timeout 1800 kcli ssh "$vm" "sudo --preserve-env=SSH_CONNECTION bash -s -- $args"
 }
 
 if [[ -n $MOCK_SMARTNIC_REPO ]]; then
