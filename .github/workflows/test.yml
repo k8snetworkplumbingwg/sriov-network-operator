@@ -198,20 +198,40 @@ jobs:
       test,
       golangci,
     ]
-    runs-on: [ sriov ]
+    # Free GitHub-hosted runner with KVM, using the same make target that also
+    # works on a bare-metal libvirt host.
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
     env:
       TEST_REPORT_PATH: k8s-artifacts
+      CLUSTER_NAME: virtual
+      # kcli resolves the flannel release through the GitHub API with this token.
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Check out code into the Go module directory
         uses: actions/checkout@v7
 
-      - name: Set up Go 1.26
-        uses: actions/setup-go@v7
+      - name: Set up virtual e2e host
+        uses: ./.github/actions/setup-virtual-e2e-host
         with:
           go-version: 1.26.x
 
       - name: run test
-        run: make test-e2e-conformance-virtual-k8s-cluster-ci
+        run: |
+          # The GitHub runner sudoers ignores `sudo -E`, so every variable make
+          # and the deploy script need is passed explicitly (make resolves
+          # BIN_DIR from PWD and the script consumes the lane configuration).
+          sudo -n env \
+            "PATH=$PATH" "HOME=/root" "PWD=$PWD" "PYTHONUNBUFFERED=1" \
+            "TEST_REPORT_PATH=$TEST_REPORT_PATH" "CLUSTER_NAME=$CLUSTER_NAME" \
+            "GITHUB_TOKEN=$GITHUB_TOKEN" \
+            make test-e2e-conformance-virtual-k8s-cluster-ci
+
+      - name: Make test reports readable
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$TEST_REPORT_PATH" || true
 
       - uses: actions/upload-artifact@v7
         if: always()
@@ -222,8 +242,8 @@ jobs:
       - name: remove virtual cluster
         if: always()
         run: |
-          kcli delete cluster $CLUSTER_NAME -y
-          kcli delete network $CLUSTER_NAME -y
+          sudo -n env HOME=/root kcli delete cluster $CLUSTER_NAME -y || true
+          sudo -n env HOME=/root kcli delete network $CLUSTER_NAME -y || true
 
   virtual-ocp:
     name: ocp
