@@ -66,6 +66,7 @@ journalctl -u mock-smartnic-lab.service --no-pager -n 200; \
 journalctl -u sriov-config.service --no-pager; \
 journalctl -u sriov-config-post-network.service --no-pager; \
 journalctl -u sriov-external-test-vfs.service --no-pager; \
+cat /var/lib/sriov/boot-debug.log; \
 cat /etc/sriov-operator/sriov-interface-result.yaml; \
 cat /etc/sriov-operator/sriov-interface-config.yaml; \
 devlink dev eswitch show; \

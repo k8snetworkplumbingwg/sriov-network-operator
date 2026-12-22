@@ -322,6 +322,36 @@ do
   kcli ssh $cluster_name-worker-$num sudo reboot || true
 done
 
+# In systemd mode the sriov-config boot services only leave traces in the
+# volatile guest journal (the qemu console log rotates every boot), so persist
+# every boot's service output and result file for post-mortem analysis.
+function install_boot_debug_unit {
+  local vm=$1
+  kcli ssh "$vm" <<'UNIT'
+sudo su
+mkdir -p /var/lib/sriov
+cat > /etc/systemd/system/sriov-config-boot-debug.service <<'EOF'
+[Unit]
+Description=Persist sriov-config boot output for CI diagnostics
+After=sriov-config-post-network.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash -c '{ echo "===== boot $(date -u +%Y-%m-%dT%H:%M:%S%z) ====="; journalctl -u sriov-config.service -u sriov-config-post-network.service -u sriov-external-test-vfs.service --no-pager -b; cat /etc/sriov-operator/sriov-interface-result.yaml 2>/dev/null; echo; cat /sys/bus/pci/devices/*/sriov_numvfs 2>/dev/null | tr "\n" " "; echo; } >> /var/lib/sriov/boot-debug.log'
+[Install]
+WantedBy=multi-user.target
+EOF
+ln -s /etc/systemd/system/sriov-config-boot-debug.service /etc/systemd/system/multi-user.target.wants/sriov-config-boot-debug.service
+UNIT
+}
+
+if [[ ${CONFIGURATION_MODE:-daemon} == systemd ]]; then
+  install_boot_debug_unit $cluster_name-ctlplane-0
+  for ((num=0; num<NUM_OF_WORKERS; num++)); do
+    install_boot_debug_unit "$cluster_name-worker-$num"
+  done
+fi
+
 # Attest the native secondary and mock third NICs, then resolve their exact MACs.
 # Never choose a PF by interface order or vendor ID: management can also use igb.
 function setup_mock_smartnic() {
