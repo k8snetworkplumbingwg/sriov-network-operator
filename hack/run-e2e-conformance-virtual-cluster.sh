@@ -33,6 +33,9 @@ export SKIP_VAR_SET=""
 export OPERATOR_EXEC=kubectl
 export CLUSTER_TYPE=kubernetes
 export CLUSTER_HAS_EMULATED_PF=TRUE
+# sriov-network-config-daemon configuration mode: "daemon" (default) or "systemd"
+# to configure SR-IOV devices through the on-host systemd services.
+export CONFIGURATION_MODE=${CONFIGURATION_MODE:-daemon}
 
 if [ "$NUM_OF_WORKERS" -lt 2 ] || [ "$NUM_OF_WORKERS" -gt 256 ]; then
     echo "Number of workers must be between 2 and 256"
