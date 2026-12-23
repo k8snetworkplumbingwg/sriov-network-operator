@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    branches: [ "*" ]
+  # Called by the release workflow, so a tag is never published untested.
+  workflow_call:
+
+permissions:
+  contents: read
+
+# Cancel a running check when a newer commit lands on the same PR or branch.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: golangci-lint
+        run: make lint
+      - name: shellcheck
+        uses: ludeeus/action-shellcheck@00cae500b08a931fb5698e11e79bfbd38e612a38 # 2.0.0
+        with:
+          severity: error
+      - name: hadolint (operator)
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: Dockerfile
+      - name: hadolint (config daemon)
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: Dockerfile.sriov-network-config-daemon
+          ignore: DL3033
+      - name: hadolint (webhook)
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: Dockerfile.webhook
+
+  diff:
+    name: build and diff
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: make build
+      - name: Regenerate code and manifests, format, tidy modules
+        run: IS_CONTAINER=yes make generate manifests fmt deps-update
+      - name: Check that the committed files are up to date
+        run: |
+          git add --intent-to-add .
+          git --no-pager diff --exit-code
+
+  test:
+    name: test
+    runs-on: ubuntu-24.04
+    env:
+      CLUSTER_TYPE: kubernetes
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: make test-pkg
+      - run: make test-cmd
+      - run: make test-api
+      - run: make test-controllers
+
+  test-scripts:
+    name: test (scripts and utilities)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: make test-bindata-scripts
+      - run: go test ./test/util/...
