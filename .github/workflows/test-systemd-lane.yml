@@ -1,0 +1,77 @@
+name: Test SR-IOV Operator systemd mode
+
+on: [push, pull_request]
+
+concurrency:
+  # Distinct from the test.yml group: concurrency groups are shared across the
+  # repository's workflows and this lane must not cancel the daemon-mode lanes.
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+
+  virtual-k8s-cluster-systemd:
+    name: k8s-systemd
+    # Free GitHub-hosted runner with KVM. Boots the same virtual cluster
+    # topology as the k8s lane, but the operator deploys with
+    # sriovOperatorConfig.configurationMode=systemd so node configuration is
+    # applied by the on-host systemd services, and runs the same conformance
+    # suite. Every configuration change drains and reboots the worker nodes,
+    # so the lane needs longer timeouts than the daemon-mode k8s lane.
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    env:
+      TEST_REPORT_PATH: k8s-systemd-artifacts
+      CLUSTER_NAME: virtual
+      # kcli resolves the flannel release through the GitHub API with this token.
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Switchdev mock SmartNIC driver bound to one attested emulated igb PF
+      # per worker; deliberately unpinned (floating main) so a mock change fails
+      # this lane loudly. MOCK_SMARTNIC_REF can pin a commit for reproduction.
+      MOCK_SMARTNIC_REPO: https://github.com/SchSeba/switchdev-mock-driver.git
+      # OVS CNI build carrying the emulated-PF fixes validated in the virtual lab.
+      OVS_CNI_IMAGE: quay.io/schseba/ovs-cni-plugin@sha256:9910316ae01cbfc6219a7fa30ba83913fd25374c15a32d47056958f0505f6f29
+      # Reboot-based configuration needs a wider stability window than the default.
+      SRIOV_WAITING_TIME: "30"
+      GINKGO_TIMEOUT: 5h
+    steps:
+      - name: Check out code into the Go module directory
+        uses: actions/checkout@v7
+
+      - name: Set up virtual e2e host
+        uses: ./.github/actions/setup-virtual-e2e-host
+        with:
+          go-version: 1.26.x
+
+      - name: run test
+        # The GitHub runner sudoers ignores `sudo -E`, so every variable make
+        # and the deploy script need is passed explicitly (make resolves
+        # BIN_DIR from PWD and the script consumes the lane configuration).
+        run: |
+          sudo -n env \
+            "PATH=$PATH" "HOME=/root" "PWD=$PWD" "PYTHONUNBUFFERED=1" \
+            "TEST_REPORT_PATH=$TEST_REPORT_PATH" "CLUSTER_NAME=$CLUSTER_NAME" \
+            "GITHUB_TOKEN=$GITHUB_TOKEN" \
+            "MOCK_SMARTNIC_REPO=$MOCK_SMARTNIC_REPO" \
+            "OVS_CNI_IMAGE=$OVS_CNI_IMAGE" \
+            "SRIOV_WAITING_TIME=$SRIOV_WAITING_TIME" \
+            "GINKGO_TIMEOUT=$GINKGO_TIMEOUT" \
+            make test-e2e-conformance-virtual-k8s-cluster-systemd-ci
+
+      - name: Make test reports readable
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$TEST_REPORT_PATH" || true
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ${{ env.TEST_REPORT_PATH }}
+          path: ./${{ env.TEST_REPORT_PATH }}
+
+      - name: remove virtual cluster
+        if: always()
+        run: |
+          sudo -n env HOME=/root kcli delete cluster $CLUSTER_NAME -y || true
+          sudo -n env HOME=/root kcli delete network $CLUSTER_NAME -y || true

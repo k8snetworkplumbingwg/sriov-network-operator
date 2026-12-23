@@ -204,6 +204,12 @@ test-e2e-conformance-virtual-k8s-cluster-ci: ginkgo
 test-e2e-conformance-virtual-k8s-cluster: ginkgo
 	SKIP_DELETE=TRUE ./hack/run-e2e-conformance-virtual-cluster.sh
 
+test-e2e-conformance-virtual-k8s-cluster-systemd-ci: ginkgo
+	CONFIGURATION_MODE=systemd ./hack/run-e2e-conformance-virtual-cluster.sh
+
+test-e2e-conformance-virtual-k8s-cluster-systemd: ginkgo
+	CONFIGURATION_MODE=systemd SKIP_DELETE=TRUE ./hack/run-e2e-conformance-virtual-cluster.sh
+
 test-e2e-conformance-virtual-ocp-cluster-ci: ginkgo
 	./hack/run-e2e-conformance-virtual-ocp.sh
 

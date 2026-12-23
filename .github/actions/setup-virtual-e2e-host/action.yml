@@ -1,0 +1,92 @@
+name: Setup virtual e2e host
+description: Prepare a GitHub-hosted Ubuntu runner for kcli-based virtual cluster e2e tests
+
+inputs:
+  go-version:
+    description: Go version to install
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Free disk space
+      shell: bash
+      run: |
+        echo "## Disk space before cleanup"
+        df -h /
+        sudo rm -rf /usr/share/dotnet
+        sudo rm -rf /usr/local/lib/android
+        sudo rm -rf /opt/ghc
+        sudo rm -rf /opt/hostedtoolcache
+        sudo rm -rf /usr/local/share/boost
+        sudo docker image prune --all --force
+        echo "## Disk space after cleanup"
+        df -h /
+
+    - name: Enable KVM
+      shell: bash
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
+        # The mode change is asynchronous, settle and verify before continuing.
+        sudo udevadm settle
+        for _ in $(seq 1 10); do
+          [[ "$(stat -c '%a' /dev/kvm)" == "666" ]] && break
+          sleep 2
+        done
+        ls -la /dev/kvm
+        [[ "$(stat -c '%a' /dev/kvm)" == "666" ]] || { echo "/dev/kvm is not accessible"; exit 1; }
+
+    - name: Install virtualization stack
+      shell: bash
+      run: |
+        sudo apt-get update
+        # qemu-kvm is virtual on Ubuntu 26.04; install the concrete QEMU package.
+        # libguestfs-tools provides virt-edit required by the virtual cluster scripts.
+        sudo apt-get install -y --no-install-recommends \
+          qemu-system-x86 qemu-utils \
+          libvirt-daemon-system libvirt-clients \
+          virtinst bridge-utils \
+          libguestfs-tools genisoimage \
+          dnsmasq-base \
+          python3-pip \
+          jq
+        sudo usermod -aG kvm,libvirt "$USER"
+        sudo systemctl enable --now libvirtd
+        sudo systemctl start virtlogd
+        # Create the default libvirt storage pool used by the kcli plan
+        sudo mkdir -p /var/lib/libvirt/images
+        sudo virsh pool-define-as default dir --target /var/lib/libvirt/images
+        sudo virsh pool-build default
+        sudo virsh pool-start default
+        sudo virsh pool-autostart default
+        # Generate SSH key pair for kcli VM access (kcli requires ~/.ssh/id_rsa)
+        sudo mkdir -p /root/.ssh
+        sudo ssh-keygen -t rsa -b 2048 -f /root/.ssh/id_rsa -N ""
+        sudo chmod 700 /root/.ssh
+        sudo chmod 600 /root/.ssh/id_rsa
+
+    - name: Install pinned kcli
+      shell: bash
+      env:
+        KCLI_WHEEL_URL: https://files.pythonhosted.org/packages/b5/aa/a3c74ac6ed56912d5c832a6c50020a6930ff8fdae49f02585aad1741de50/kcli-99.0.202612200915-py3-none-any.whl
+        KCLI_WHEEL_SHA256: df7f9939ccd1c034864c4d30d32ebe80f963e9c501d15ef11d4b06214f247975
+      run: |
+        # pip requires the canonical wheel filename (name-version-py3-none-any.whl).
+        wheel=/tmp/kcli-99.0.202612200915-py3-none-any.whl
+        curl -fsSL -o "$wheel" "$KCLI_WHEEL_URL"
+        echo "$KCLI_WHEEL_SHA256  $wheel" | sha256sum -c -
+        sudo pip3 install "$wheel"
+        kcli version
+
+    - name: Install podman
+      shell: bash
+      run: |
+        sudo apt-get install -y podman
+        podman version
+
+    - name: Set up Go
+      uses: actions/setup-go@v7
+      with:
+        go-version: ${{ inputs.go-version }}

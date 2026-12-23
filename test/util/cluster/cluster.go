@@ -534,6 +534,14 @@ func GetNodeDrainState(clients *testclient.ClientSet, operatorNamespace string) 
 	return sriovOperatorConfg.Spec.DisableDrain, err
 }
 
+// IsSystemdConfigurationMode reports whether the operator configures SR-IOV
+// devices through the on-host systemd services (configurationMode: systemd).
+func IsSystemdConfigurationMode(clients *testclient.ClientSet, operatorNamespace string) (bool, error) {
+	sriovOperatorConfig := &sriovv1.SriovOperatorConfig{}
+	err := clients.Get(context.TODO(), runtimeclient.ObjectKey{Name: "default", Namespace: operatorNamespace}, sriovOperatorConfig)
+	return sriovOperatorConfig.Spec.ConfigurationMode == sriovv1.SystemdConfigurationMode, err
+}
+
 func SetDisableNodeDrainState(clients *testclient.ClientSet, operatorNamespace string, state bool) error {
 	sriovOperatorConfg := &sriovv1.SriovOperatorConfig{}
 	err := clients.Get(context.TODO(), runtimeclient.ObjectKey{Name: "default", Namespace: operatorNamespace}, sriovOperatorConfg)

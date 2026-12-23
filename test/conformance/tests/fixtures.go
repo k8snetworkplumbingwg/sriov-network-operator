@@ -24,6 +24,16 @@ import (
 var sriovInfos *cluster.EnabledNodes
 var platformType consts.PlatformTypes
 
+var (
+	// In systemd configuration mode every policy change drains and reboots the
+	// node before SR-IOV conditions report readiness, so condition waits are
+	// extended for the whole drain/reboot cycle.
+	conditionWaitTimeout = 2 * time.Minute
+	// systemdConfigMode is true when the operator configures SR-IOV devices
+	// through the on-host systemd services (configurationMode: systemd).
+	systemdConfigMode bool
+)
+
 var _ = BeforeSuite(func() {
 	err := clean.All()
 	Expect(err).NotTo(HaveOccurred())
@@ -52,6 +62,12 @@ var _ = BeforeSuite(func() {
 
 	platformType, err = cluster.GetPlatformType(clients, operatorNamespace)
 	Expect(err).ToNot(HaveOccurred())
+
+	systemdConfigMode, err = cluster.IsSystemdConfigurationMode(clients, operatorNamespace)
+	Expect(err).ToNot(HaveOccurred())
+	if systemdConfigMode {
+		conditionWaitTimeout = 10 * time.Minute
+	}
 
 	err = namespaces.Create(namespaces.Test, clients)
 	Expect(err).ToNot(HaveOccurred())
@@ -105,7 +121,7 @@ func assertCondition(obj runtimeclient.Object, conditionType string, expectedSta
 		for _, check := range checks {
 			check(g)
 		}
-	}, 2*time.Minute, time.Second).Should(Succeed())
+	}, conditionWaitTimeout, time.Second).Should(Succeed())
 }
 
 // assertNodeStatePolicyRevision waits for the current policy revision on a node.
