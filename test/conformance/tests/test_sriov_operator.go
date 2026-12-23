@@ -1548,6 +1548,12 @@ ln -s /etc/systemd/system/%s /host/etc/systemd/system/multi-user.target.wants/%s
 			It("should reconcile managed VF if status is changed", func() {
 				originalMtu := intf.Mtu
 				lowerMtu := originalMtu - 500
+				// In systemd configuration mode restoring a drifted value requires a
+				// drain and a reboot, so the drift reconciliation takes minutes.
+				restoreTimeout := 3 * time.Minute
+				if systemdConfigMode {
+					restoreTimeout = conditionWaitTimeout
+				}
 
 				By("manually decreasing the MTU")
 				_, errOutput, err := runCommandOnConfigDaemon(node, "/bin/bash", "-c", fmt.Sprintf("echo %d > /sys/bus/pci/devices/%s/net/%s/mtu", lowerMtu, intf.PciAddress, intf.Name))
@@ -1575,7 +1581,7 @@ ln -s /etc/systemd/system/%s /host/etc/systemd/system/multi-user.target.wants/%s
 					err := clients.Get(context.Background(), runtimeclient.ObjectKey{Namespace: operatorNamespace, Name: node}, nodeState)
 					Expect(err).ToNot(HaveOccurred())
 					return nodeState.Status.Interfaces
-				}, 3*time.Minute, 1*time.Second).Should(ContainElement(MatchFields(
+				}, restoreTimeout, 1*time.Second).Should(ContainElement(MatchFields(
 					IgnoreExtras,
 					Fields{
 						"Name":       Equal(intf.Name),

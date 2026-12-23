@@ -1183,6 +1183,137 @@ var _ = Describe("Daemon generation hand-off", func() {
 	})
 })
 
+var _ = Describe("Daemon systemd boot-apply wait", func() {
+	const bootWaitNodeName = "systemd-boot-wait-node"
+	var (
+		daemonReconciler *daemon.NodeReconciler
+		hostHelper       *mock_helper.MockHostHelpersInterface
+		platformMock     *mock_platform.MockInterface
+		vendorPlugin     *mock_plugin.MockVendorPlugin
+		nodeState        *sriovnetworkv1.SriovNetworkNodeState
+	)
+
+	BeforeEach(func() {
+		restoreDaemonGlobalsAfterTest()
+		vars.UsingSystemdMode = true
+		vars.ManageSoftwareBridges = false
+		vars.UseExternalDrainer = false
+		// Hermetic test: a previous test may leave feature gates enabled,
+		// which would make the daemon look for device-plugin pods.
+		vars.FeatureGate = featuregate.New()
+
+		nodeState = &sriovnetworkv1.SriovNetworkNodeState{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      bootWaitNodeName,
+				Namespace: testNamespace,
+				Annotations: map[string]string{
+					constants.NodeStateDrainAnnotation:        constants.DrainIdle,
+					constants.NodeStateDrainAnnotationCurrent: constants.DrainIdle,
+				},
+			},
+			Spec: sriovnetworkv1.SriovNetworkNodeStateSpec{
+				Interfaces: []sriovnetworkv1.Interface{{
+					Name:       "sriovtest0",
+					PciAddress: "0000:29:00.0",
+					NumVfs:     5,
+				}},
+			},
+		}
+		Expect(k8sClient.Create(context.Background(), nodeState)).To(Succeed())
+		DeferCleanup(func() {
+			_ = k8sClient.Delete(context.Background(), nodeState)
+			_ = k8sClient.Delete(context.Background(), &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: bootWaitNodeName}})
+		})
+		createNode(bootWaitNodeName)
+
+		mockCtrl = gomock.NewController(GinkgoT())
+		hostHelper = mock_helper.NewMockHostHelpersInterface(mockCtrl)
+		platformMock = mock_platform.NewMockInterface(mockCtrl)
+		vendorPlugin = mock_plugin.NewMockVendorPlugin(mockCtrl)
+		vendorPlugin.EXPECT().Name().Return("generic").AnyTimes()
+
+		// Init in systemd mode skips the RDMA/tun/vhost checks and the host
+		// sriov file cleanup.
+		hostHelper.EXPECT().PrepareNMUdevRule().Return(nil)
+		hostHelper.EXPECT().PrepareVFRepUdevRule().Return(nil)
+		platformMock.EXPECT().Init().Return(nil)
+		platformMock.EXPECT().DiscoverSriovDevices().Return([]sriovnetworkv1.InterfaceExt{}, nil).Times(2)
+		hostHelper.EXPECT().DiscoverRDMASubsystem().Return("shared", nil).Times(2)
+		hostHelper.EXPECT().WriteCheckpointFile(gomock.Any()).Return(nil)
+		platformMock.EXPECT().GetVendorPlugins(gomock.Any()).Return(vendorPlugin, []plugin.VendorPlugin{}, nil)
+
+		// The boot services exist on the host.
+		hostHelper.EXPECT().IsServiceEnabled(constants.SriovServicePath).Return(true, nil)
+		hostHelper.EXPECT().IsServiceEnabled(constants.SriovPostNetworkServicePath).Return(true, nil)
+		hostHelper.EXPECT().WriteSriovSupportedNics().Return(nil).AnyTimes()
+
+		daemonReconciler = daemon.New(k8sClient, hostHelper, platformMock,
+			daemon.NewEventRecorder(k8sClient, events.NewFakeRecorder(20)),
+			status.NewPatcher(k8sClient, nil, scheme.Scheme, "test-systemd-boot-wait"))
+		Expect(daemonReconciler.Init([]string{})).To(Succeed())
+	})
+
+	It("should wait for the sriov-config services instead of evaluating the host mid-apply", func(ctx context.Context) {
+		// The pre phase already wrote InProgress, the post phase has not run yet,
+		// and the on-host config file matches the desired state.
+		hostHelper.EXPECT().ReadSriovResult().Return(&hostTypes.SriovResult{SyncStatus: constants.SyncStatusInProgress}, nil)
+		hostHelper.EXPECT().WriteConfFile(gomock.Any()).Return(false, nil)
+		vendorPlugin.EXPECT().OnNodeStateChange(gomock.Any()).Return(false, false, nil)
+
+		result, err := daemonReconciler.Reconcile(ctx, ctrl.Request{
+			NamespacedName: client.ObjectKeyFromObject(nodeState),
+		})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(constants.DaemonRequeueTime))
+	})
+
+	It("should report the boot result instead of draining again when the boot apply already succeeded", func(ctx context.Context) {
+		// The boot services applied this exact configuration and reported
+		// success. NeedToUpdateSriov always requests an update for externally
+		// managed policies, so the plugin asks for a drain even though the
+		// update already happened at boot: the daemon must report the boot
+		// result and converge instead of draining and rebooting again.
+		hostHelper.EXPECT().ReadSriovResult().Return(&hostTypes.SriovResult{SyncStatus: constants.SyncStatusSucceeded}, nil).Times(2)
+		hostHelper.EXPECT().WriteConfFile(gomock.Any()).Return(false, nil).Times(2)
+		vendorPlugin.EXPECT().OnNodeStateChange(gomock.Any()).Return(true, false, nil).Times(2)
+		platformMock.EXPECT().DiscoverSriovDevices().Return([]sriovnetworkv1.InterfaceExt{}, nil)
+		hostHelper.EXPECT().DiscoverRDMASubsystem().Return("shared", nil)
+		hostHelper.EXPECT().ResetRebootCounter(gomock.Any()).Return(nil)
+
+		result, err := daemonReconciler.Reconcile(ctx, ctrl.Request{
+			NamespacedName: client.ObjectKeyFromObject(nodeState),
+		})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(constants.DaemonRequeueTime))
+
+		updated := &sriovnetworkv1.SriovNetworkNodeState{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(nodeState), updated)).To(Succeed())
+		Expect(updated.Status.SyncStatus).To(Equal(constants.SyncStatusSucceeded))
+		Expect(updated.Annotations).To(HaveKeyWithValue(constants.NodeStateDrainAnnotation, constants.DrainIdle))
+
+		By("requesting a drain again when the applied generation drifts")
+		// The generation is applied now and the host drifted away from the
+		// boot-applied state: the daemon must not suppress the plugin's drain
+		// request, the boot services need a fresh reboot to re-apply.
+		hostHelper.EXPECT().IsServiceEnabled(constants.SriovServicePath).Return(true, nil)
+		hostHelper.EXPECT().IsServiceEnabled(constants.SriovPostNetworkServicePath).Return(true, nil)
+		vendorPlugin.EXPECT().CheckStatusChanges(gomock.Any()).Return(true, nil)
+		platformMock.EXPECT().DiscoverSriovDevices().Return([]sriovnetworkv1.InterfaceExt{}, nil)
+		hostHelper.EXPECT().DiscoverRDMASubsystem().Return("shared", nil)
+
+		_, err = daemonReconciler.Reconcile(ctx, ctrl.Request{
+			NamespacedName: client.ObjectKeyFromObject(nodeState),
+		})
+		Expect(err).ToNot(HaveOccurred())
+
+		drained := &sriovnetworkv1.SriovNetworkNodeState{}
+		Eventually(func(g Gomega) string {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(nodeState), drained)).To(Succeed())
+			return drained.Annotations[constants.NodeStateDrainAnnotation]
+		}, waitTime, retryTime).ShouldNot(Equal(constants.DrainIdle))
+	})
+})
+
 var _ = Describe("Daemon status generation", func() {
 	const nodeName = "status-generation-node"
 	var (
