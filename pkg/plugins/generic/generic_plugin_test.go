@@ -983,12 +983,77 @@ var _ = Describe("Generic plugin", func() {
 				err := genericPlugin.(*GenericPlugin).configRdmaKernelArg(rdmaState)
 				Expect(err).ToNot(HaveOccurred())
 
-				Expect(genericPlugin.(*GenericPlugin).DesiredKernelArgs[consts.KernelArgRdmaShared]).To(BeFalse())
-				Expect(genericPlugin.(*GenericPlugin).DesiredKernelArgs[consts.KernelArgRdmaExclusive]).To(BeFalse())
+				Expect(genericPlugin.(*GenericPlugin).DesiredKernelArgs).ToNot(HaveKey(consts.KernelArgRdmaShared))
+				Expect(genericPlugin.(*GenericPlugin).DesiredKernelArgs).ToNot(HaveKey(consts.KernelArgRdmaExclusive))
 
 				changed, err := genericPlugin.CheckStatusChanges(rdmaState)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(changed).To(BeFalse())
+			})
+			It("should seed RDMA kernel args from current cmdline on startup", func() {
+				customHelper := mock_helper.NewMockHostHelpersInterface(ctrl)
+				kargs := consts.KernelArgRdmaExclusive
+				customHelper.EXPECT().GetCurrentKernelArgs().Return(kargs, nil).AnyTimes()
+				customHelper.EXPECT().IsKernelArgsSet(kargs, consts.KernelArgIntelIommu).Return(false).AnyTimes()
+				customHelper.EXPECT().IsKernelArgsSet(kargs, consts.KernelArgIommuPt).Return(false).AnyTimes()
+				customHelper.EXPECT().IsKernelArgsSet(kargs, consts.KernelArgPciRealloc).Return(false).AnyTimes()
+				customHelper.EXPECT().IsKernelArgsSet(kargs, consts.KernelArgRdmaShared).Return(false).AnyTimes()
+				customHelper.EXPECT().IsKernelArgsSet(kargs, consts.KernelArgRdmaExclusive).Return(true).AnyTimes()
+
+				p, err := NewGenericPlugin(customHelper)
+				Expect(err).ToNot(HaveOccurred())
+
+				gp := p.(*GenericPlugin)
+				Expect(gp.DesiredKernelArgs[consts.KernelArgRdmaExclusive]).To(BeTrue())
+				Expect(gp.DesiredKernelArgs[consts.KernelArgRdmaShared]).To(BeFalse())
+
+				emptyRdmaState := &sriovnetworkv1.SriovNetworkNodeState{}
+				changed, err := gp.CheckStatusChanges(emptyRdmaState)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(changed).To(BeFalse())
+			})
+			It("should delete RDMA kernel args and not reboot when rdmaMode transitions to empty", func() {
+				customHelper := mock_helper.NewMockHostHelpersInterface(ctrl)
+				kargs := consts.KernelArgRdmaExclusive
+				customHelper.EXPECT().GetCurrentKernelArgs().Return(kargs, nil).AnyTimes()
+				customHelper.EXPECT().IsKernelArgsSet(kargs, consts.KernelArgIntelIommu).Return(false).AnyTimes()
+				customHelper.EXPECT().IsKernelArgsSet(kargs, consts.KernelArgIommuPt).Return(false).AnyTimes()
+				customHelper.EXPECT().IsKernelArgsSet(kargs, consts.KernelArgPciRealloc).Return(false).AnyTimes()
+				customHelper.EXPECT().IsKernelArgsSet(kargs, consts.KernelArgRdmaShared).Return(false).AnyTimes()
+				customHelper.EXPECT().IsKernelArgsSet(kargs, consts.KernelArgRdmaExclusive).Return(true).AnyTimes()
+				customHelper.EXPECT().SetRDMASubsystem(consts.RdmaSubsystemModeExclusive).Return(nil)
+				customHelper.EXPECT().SetRDMASubsystem("").Return(nil)
+				customHelper.EXPECT().RunCommand("/bin/sh", scriptsPath, gomock.Any(), consts.KernelArgRdmaExclusive).Times(0)
+				customHelper.EXPECT().RunCommand("/bin/sh", scriptsPath, gomock.Any(), consts.KernelArgRdmaShared).Times(0)
+				customHelper.EXPECT().RunCommand(gomock.Any(), gomock.Any()).Return("", "", nil).AnyTimes()
+
+				p, err := NewGenericPlugin(customHelper)
+				Expect(err).ToNot(HaveOccurred())
+				gp := p.(*GenericPlugin)
+
+				// First transition to managed exclusive mode.
+				state := &sriovnetworkv1.SriovNetworkNodeState{
+					Spec: sriovnetworkv1.SriovNetworkNodeStateSpec{System: sriovnetworkv1.System{
+						RdmaMode: consts.RdmaSubsystemModeExclusive,
+					}},
+				}
+				Expect(gp.configRdmaKernelArg(state)).To(Succeed())
+				Expect(gp.DesiredKernelArgs[consts.KernelArgRdmaExclusive]).To(BeTrue())
+				Expect(gp.DesiredKernelArgs[consts.KernelArgRdmaShared]).To(BeFalse())
+
+				// Then transition back to unmanaged (empty) mode.
+				state.Spec.System.RdmaMode = ""
+				Expect(gp.configRdmaKernelArg(state)).To(Succeed())
+				Expect(gp.DesiredKernelArgs).ToNot(HaveKey(consts.KernelArgRdmaShared))
+				Expect(gp.DesiredKernelArgs).ToNot(HaveKey(consts.KernelArgRdmaExclusive))
+
+				changed, err := gp.CheckStatusChanges(state)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(changed).To(BeFalse())
+
+				needReboot, err := gp.syncDesiredKernelArgs()
+				Expect(err).ToNot(HaveOccurred())
+				Expect(needReboot).To(BeFalse())
 			})
 		})
 
