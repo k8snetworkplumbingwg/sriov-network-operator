@@ -1023,9 +1023,9 @@ var _ = Describe("Generic plugin", func() {
 				customHelper.EXPECT().IsKernelArgsSet(kargs, consts.KernelArgRdmaExclusive).Return(true).AnyTimes()
 				customHelper.EXPECT().SetRDMASubsystem(consts.RdmaSubsystemModeExclusive).Return(nil)
 				customHelper.EXPECT().SetRDMASubsystem("").Return(nil)
-				customHelper.EXPECT().RunCommand("/bin/sh", scriptsPath, gomock.Any(), consts.KernelArgRdmaExclusive).Times(0)
-				customHelper.EXPECT().RunCommand("/bin/sh", scriptsPath, gomock.Any(), consts.KernelArgRdmaShared).Times(0)
-				customHelper.EXPECT().RunCommand(gomock.Any(), gomock.Any()).Return("", "", nil).AnyTimes()
+				customHelper.EXPECT().RunCommand("/bin/sh", scriptsPath, "remove", consts.KernelArgIntelIommu).Return("", "", nil).AnyTimes()
+				customHelper.EXPECT().RunCommand("/bin/sh", scriptsPath, "remove", consts.KernelArgIommuPt).Return("", "", nil).AnyTimes()
+				customHelper.EXPECT().RunCommand("/bin/sh", scriptsPath, "remove", consts.KernelArgPciRealloc).Return("", "", nil).AnyTimes()
 
 				p, err := NewGenericPlugin(customHelper)
 				Expect(err).ToNot(HaveOccurred())
