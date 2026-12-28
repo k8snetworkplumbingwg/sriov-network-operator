@@ -166,6 +166,26 @@ spec:
               needVhostNet:
                 description: mount vhost-net device. Defaults to false.
                 type: boolean
+              networkAttachmentDefinitionRef:
+                description: |-
+                  NetworkAttachmentDefinitionRef binds every VF sharing this resourceName to the
+                  selected NAD in DRA mode. Policies that omit it inherit the pool's declaration.
+                properties:
+                  name:
+                    description: Name of the NAD. DRA string attributes can hold at
+                      most 64 bytes.
+                    maxLength: 64
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
+                  namespace:
+                    description: Namespace of the NAD. When omitted, the driver uses
+                      the ResourceClaim namespace.
+                    maxLength: 63
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                    type: string
+                required:
+                - name
+                type: object
               nicSelector:
                 description: NicSelector selects the NICs to be configured
                 properties:
@@ -292,6 +312,26 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              effectiveNetworkAttachmentDefinitionRef:
+                description: |-
+                  EffectiveNetworkAttachmentDefinitionRef is the unambiguous NAD reference resolved
+                  from the pool's policies. NetworkAttachmentMappingPublished reports publication.
+                properties:
+                  name:
+                    description: Name of the NAD. DRA string attributes can hold at
+                      most 64 bytes.
+                    maxLength: 64
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
+                  namespace:
+                    description: Namespace of the NAD. When omitted, the driver uses
+                      the ResourceClaim namespace.
+                    maxLength: 63
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                    type: string
+                required:
+                - name
+                type: object
               matchedNodeCount:
                 description: MatchedNodeCount counts managed nodes selected by this
                   policy. Nil means unknown.

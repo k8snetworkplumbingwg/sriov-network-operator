@@ -12,7 +12,9 @@ import (
 	configv1 "github.com/openshift/api/config/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sdiscovery "k8s.io/client-go/discovery"
 	runtimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/k8snetworkplumbingwg/sriov-network-operator/pkg/consts"
@@ -82,8 +84,8 @@ var _ = Describe("[sriov] TLS Configuration", Ordered, ContinueOnFailure, func()
 	})
 
 	Context("Kubernetes cluster", func() {
-		BeforeAll(func() {
-			if isOpenShiftCluster() {
+		BeforeAll(func(ctx SpecContext) {
+			if isOpenShiftCluster(ctx) {
 				Skip("Kubernetes TLS tests are skipped on OpenShift clusters")
 			}
 		})
@@ -157,8 +159,8 @@ var _ = Describe("[sriov] TLS Configuration", Ordered, ContinueOnFailure, func()
 	})
 
 	Context("OpenShift cluster", func() {
-		BeforeAll(func() {
-			if !isOpenShiftCluster() {
+		BeforeAll(func(ctx SpecContext) {
+			if !isOpenShiftCluster(ctx) {
 				Skip("OpenShift TLS tests are skipped on Kubernetes clusters")
 			}
 		})
@@ -294,9 +296,14 @@ func assertAllOperandsDoesNotHaveTLSArgs(prefixes ...string) {
 
 // isOpenShiftCluster detects if the cluster is OpenShift by checking
 // for the availability of the config.openshift.io API group.
-func isOpenShiftCluster() bool {
-	_, err := clients.DiscoveryInterface.ServerResourcesForGroupVersion("config.openshift.io/v1")
-	return err == nil
+func isOpenShiftCluster(ctx context.Context) bool {
+	GinkgoHelper()
+	_, err := k8sdiscovery.ToServerResourcesInterfaceWithContext(clients.DiscoveryInterface).ServerResourcesForGroupVersionWithContext(ctx, "config.openshift.io/v1")
+	if apierrors.IsNotFound(err) {
+		return false
+	}
+	Expect(err).NotTo(HaveOccurred(), "discover config.openshift.io/v1")
+	return true
 }
 
 // isTLSAdherenceSupported checks if the TLSAdherence feature gate is enabled on this cluster

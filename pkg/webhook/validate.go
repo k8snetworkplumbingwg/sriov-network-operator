@@ -307,7 +307,7 @@ func validateDRAResourcePolicies(cr *sriovnetworkv1.SriovNetworkNodePolicy, npLi
 		return fmt.Errorf("SriovOperatorConfig %s/%s not found; wait for the operator config before creating or updating policies", vars.Namespace, consts.DefaultConfigName)
 	}
 	validator := config.NewPolicyResourceValidator()
-	if err := validator.Add(cr); err != nil {
+	if err := validator.AddForAdmission(cr); err != nil {
 		return err
 	}
 	for i := range npList.Items {
@@ -317,7 +317,7 @@ func validateDRAResourcePolicies(cr *sriovnetworkv1.SriovNetworkNodePolicy, npLi
 		}
 		// Add records shared conflicts against all affected policies.
 		// A peer's own validation error must not block this candidate.
-		_ = validator.Add(other)
+		_ = validator.AddForAdmission(other)
 	}
 	return validator.Issue(cr.Name)
 }

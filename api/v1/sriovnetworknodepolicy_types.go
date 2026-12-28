@@ -24,12 +24,27 @@ import (
 // EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
 // NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
 
+// NetworkAttachmentDefinitionReference selects a Multus network for DRA-allocated VFs.
+type NetworkAttachmentDefinitionReference struct {
+	// Name of the NAD. DRA string attributes can hold at most 64 bytes.
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	Name string `json:"name"`
+	// Namespace of the NAD. When omitted, the driver uses the ResourceClaim namespace.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Namespace string `json:"namespace,omitempty"`
+}
+
 // SriovNetworkNodePolicySpec defines the desired state of SriovNetworkNodePolicy
 type SriovNetworkNodePolicySpec struct {
 	// SRIOV Network device plugin endpoint resource name
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?$`
 	ResourceName string `json:"resourceName"`
+	// NetworkAttachmentDefinitionRef binds every VF sharing this resourceName to the
+	// selected NAD in DRA mode. Policies that omit it inherit the pool's declaration.
+	NetworkAttachmentDefinitionRef *NetworkAttachmentDefinitionReference `json:"networkAttachmentDefinitionRef,omitempty"`
 	// NodeSelector selects the nodes to be configured
 	NodeSelector map[string]string `json:"nodeSelector"`
 	// +kubebuilder:validation:Minimum=0
@@ -140,6 +155,9 @@ type OVSInterfaceConfig struct {
 
 // SriovNetworkNodePolicyStatus defines the observed state of SriovNetworkNodePolicy
 type SriovNetworkNodePolicyStatus struct {
+	// EffectiveNetworkAttachmentDefinitionRef is the unambiguous NAD reference resolved
+	// from the pool's policies. NetworkAttachmentMappingPublished reports publication.
+	EffectiveNetworkAttachmentDefinitionRef *NetworkAttachmentDefinitionReference `json:"effectiveNetworkAttachmentDefinitionRef,omitempty"`
 	// MatchedNodeCount counts managed nodes selected by this policy. Nil means unknown.
 	MatchedNodeCount *int32 `json:"matchedNodeCount,omitempty"`
 	// ReadyNodeCount counts matched nodes where this policy is applied. Nil means unknown.

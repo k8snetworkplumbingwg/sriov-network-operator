@@ -18,6 +18,70 @@ func policyResourceValidator(draEnabled bool) *v1.PolicyResourceValidator {
 }
 
 var _ = Describe("PolicyResourceValidator", func() {
+	It("accepts repeated declarations and rejects conflicting namespaces across disjoint nodes", func() {
+		validator := policyResourceValidator(true)
+		for _, name := range []string{"one", "two"} {
+			p := &v1.SriovNetworkNodePolicy{ObjectMeta: metav1.ObjectMeta{Name: name},
+				Spec: v1.SriovNetworkNodePolicySpec{ResourceName: "rail", NodeSelector: map[string]string{"kubernetes.io/hostname": name},
+					NetworkAttachmentDefinitionRef: &v1.NetworkAttachmentDefinitionReference{Name: "rail-net"}}}
+			Expect(validator.Add(p)).To(Succeed())
+		}
+		ref, sources, err := validator.NetworkAttachmentMapping("rail")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ref.Name).To(Equal("rail-net"))
+		Expect(sources).To(Equal([]string{"one", "two"}))
+		conflicting := &v1.SriovNetworkNodePolicy{ObjectMeta: metav1.ObjectMeta{Name: "three"},
+			Spec: v1.SriovNetworkNodePolicySpec{ResourceName: "rail",
+				NetworkAttachmentDefinitionRef: &v1.NetworkAttachmentDefinitionReference{Name: "rail-net", Namespace: "fixed"}}}
+		Expect(validator.Add(conflicting)).To(MatchError(ContainSubstring("conflicting networkAttachmentDefinitionRef")))
+		for _, name := range []string{"one", "two", "three"} {
+			Expect(validator.Issue(name)).To(HaveOccurred())
+		}
+	})
+
+	DescribeTable("preserves the shared pool mapping when one policy declares an invalid NAD name", func(invalidFirst bool) {
+		validator := policyResourceValidator(true)
+		valid := &v1.SriovNetworkNodePolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "valid"},
+			Spec: v1.SriovNetworkNodePolicySpec{
+				ResourceName:                   "rail",
+				NetworkAttachmentDefinitionRef: &v1.NetworkAttachmentDefinitionReference{Name: "rail-net"},
+			},
+		}
+		invalid := valid.DeepCopy()
+		invalid.Name = "invalid"
+		invalid.Spec.NetworkAttachmentDefinitionRef.Name = "bad_name"
+
+		var invalidErr error
+		if invalidFirst {
+			invalidErr = validator.Add(invalid)
+			Expect(validator.Add(valid)).To(Succeed())
+		} else {
+			Expect(validator.Add(valid)).To(Succeed())
+			invalidErr = validator.Add(invalid)
+		}
+		Expect(invalidErr).To(MatchError(ContainSubstring(`NAD name "bad_name"`)))
+		Expect(validator.Issue(invalid.Name)).To(MatchError(invalidErr))
+		Expect(validator.Issue(valid.Name)).NotTo(HaveOccurred())
+
+		ref, sources, err := validator.NetworkAttachmentMapping("rail")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ref).To(Equal(&v1.NetworkAttachmentDefinitionReference{Name: "rail-net"}))
+		Expect(sources).To(Equal([]string{valid.Name}))
+	},
+		Entry("invalid policy first", true),
+		Entry("valid policy first", false),
+	)
+
+	DescribeTable("validates network attachment references", func(dra bool, name, namespace string) {
+		p := &v1.SriovNetworkNodePolicy{ObjectMeta: metav1.ObjectMeta{Name: "worker"},
+			Spec: v1.SriovNetworkNodePolicySpec{ResourceName: "rail",
+				NetworkAttachmentDefinitionRef: &v1.NetworkAttachmentDefinitionReference{Name: name, Namespace: namespace}}}
+		Expect(policyResourceValidator(dra).Add(p)).To(HaveOccurred())
+	}, Entry("missing name", true, "", "training"), Entry("invalid name", true, "bad_name", ""),
+		Entry("too long for a DRA attribute", true, strings.Repeat("a", 65), ""),
+		Entry("invalid namespace", true, "net", "bad.namespace"), Entry("device plugin mode", false, "net", ""))
+
 	DescribeTable("ignores the deprecated default policy while validating active policies", func(draEnabled bool) {
 		validator := policyResourceValidator(draEnabled)
 		deprecated := &v1.SriovNetworkNodePolicy{ObjectMeta: metav1.ObjectMeta{Name: consts.DefaultPolicyName}}
@@ -45,9 +109,9 @@ var _ = Describe("PolicyResourceValidator", func() {
 			Expect(validator.Issue(colliding.Name)).NotTo(HaveOccurred())
 		}
 
-		drivers, err := v1.PolicyResourceDrivers([]v1.SriovNetworkNodePolicy{*deprecated, *active})
+		resources, err := v1.PolicyDRAResources([]v1.SriovNetworkNodePolicy{*deprecated, *active})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(drivers).To(Equal(map[string]string{"shared": ""}))
+		Expect(resources).To(Equal(map[string]v1.DRAResourceConfig{"shared": {}}))
 	},
 		Entry("DRA", true),
 		Entry("device plugin", false),
@@ -96,14 +160,14 @@ var _ = Describe("PolicyResourceValidator", func() {
 
 	It("preserves a valid 63-character resource name and rejects longer names", func() {
 		validName := strings.Repeat("a", v1.ResourceNameMaxLen)
-		drivers, err := v1.PolicyResourceDrivers([]v1.SriovNetworkNodePolicy{{
+		resources, err := v1.PolicyDRAResources([]v1.SriovNetworkNodePolicy{{
 			ObjectMeta: metav1.ObjectMeta{Name: "valid-max-length"},
 			Spec:       v1.SriovNetworkNodePolicySpec{ResourceName: validName},
 		}})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(drivers).To(Equal(map[string]string{validName: ""}))
+		Expect(resources).To(Equal(map[string]v1.DRAResourceConfig{validName: {}}))
 
-		_, err = v1.PolicyResourceDrivers([]v1.SriovNetworkNodePolicy{{
+		_, err = v1.PolicyDRAResources([]v1.SriovNetworkNodePolicy{{
 			ObjectMeta: metav1.ObjectMeta{Name: "invalid-over-length"},
 			Spec:       v1.SriovNetworkNodePolicySpec{ResourceName: strings.Repeat("a", v1.ResourceNameMaxLen+1)},
 		}})
@@ -121,13 +185,13 @@ var _ = Describe("PolicyResourceValidator", func() {
 			})
 		}
 
-		drivers, err := v1.PolicyResourceDrivers(policies)
+		resources, err := v1.PolicyDRAResources(policies)
 		if wantError {
 			Expect(err).To(MatchError(ContainSubstring("incompatible deviceType")))
 			return
 		}
 		Expect(err).NotTo(HaveOccurred())
-		Expect(drivers).To(Equal(map[string]string{"shared": wantDriver}))
+		Expect(resources).To(Equal(map[string]v1.DRAResourceConfig{"shared": {Driver: wantDriver}}))
 	},
 		Entry("Intel and Mellanox netdevices", []string{"netdevice", ""}, "", false),
 		Entry("VFIO", []string{"vfio-pci", "vfio-pci"}, "vfio-pci", false),

@@ -86,11 +86,18 @@ type conditionGetter interface {
 // assertCondition verifies that a SR-IOV resource has the expected condition status.
 // Additional checks run against the same fetched object as the condition assertion.
 func assertCondition(obj runtimeclient.Object, conditionType string, expectedStatus metav1.ConditionStatus, checks ...func(Gomega)) {
+	GinkgoHelper()
+	assertConditionWithContext(context.Background(), obj, conditionType, expectedStatus, checks...)
+}
+
+func assertConditionWithContext(ctx context.Context, obj runtimeclient.Object, conditionType string, expectedStatus metav1.ConditionStatus, checks ...func(Gomega)) {
 	name := obj.GetName()
 	namespace := obj.GetNamespace()
 
-	EventuallyWithOffset(1, func(g Gomega) {
-		err := clients.Get(context.Background(),
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	EventuallyWithOffset(1, ctx, func(g Gomega) {
+		err := clients.Get(ctx,
 			runtimeclient.ObjectKey{Name: name, Namespace: namespace}, obj)
 		g.Expect(err).ToNot(HaveOccurred())
 
@@ -105,7 +112,7 @@ func assertCondition(obj runtimeclient.Object, conditionType string, expectedSta
 		for _, check := range checks {
 			check(g)
 		}
-	}, 2*time.Minute, time.Second).Should(Succeed())
+	}).WithPolling(time.Second).Should(Succeed())
 }
 
 // assertNodeStatePolicyRevision waits for the current policy revision on a node.
