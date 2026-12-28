@@ -266,9 +266,42 @@ func (dn *NodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			reqLogger.Error(err, "failed to write systemd config file")
 			return ctrl.Result{}, err
 		}
-		reqDrain = reqDrain || systemdConfModified || !sriovResultExists
-		// require reboot if drain needed for systemd mode
-		reqReboot = reqReboot || reqDrain
+		// The on-host sriov-config services may still be applying exactly this
+		// configuration (the pre phase wrote InProgress, the post phase has not
+		// run yet). Evaluating the host state mid-apply sees transient state -
+		// the PF link is typically still down - so the plugins would request a
+		// drain and a reboot, canceling the in-flight boot configuration and
+		// reboot-looping. Wait for the boot services instead; the next reconcile
+		// converges on their final result.
+		if !systemdConfModified && sriovResultExists && sriovResult != nil &&
+			sriovResult.SyncStatus == consts.SyncStatusInProgress {
+			reqLogger.Info("sriov boot configuration in progress, waiting for the sriov-config services")
+			return ctrl.Result{RequeueAfter: consts.DaemonRequeueTime}, nil
+		}
+		// The boot services may also have finished applying exactly this
+		// configuration already (the config file is unchanged and the boot
+		// result reports success). When closing out a generation that was not
+		// applied yet, any drain/reboot the plugins requested from the host
+		// state is stale - the update already happened at boot - so report the
+		// boot result instead of draining and rebooting again. This is what
+		// lets externally managed policies converge: their NeedToUpdateSriov
+		// always requests an update, which in systemd mode would otherwise
+		// reboot the node after every successful boot apply.
+		// Drift on an already applied generation (lastAppliedGeneration == latest)
+		// must not take this path: the host moved away from the boot-applied
+		// state and needs a fresh drain and reboot so the boot services
+		// re-apply it.
+		if dn.lastAppliedGeneration != latest &&
+			!systemdConfModified && sriovResultExists && sriovResult != nil &&
+			sriovResult.SyncStatus == consts.SyncStatusSucceeded {
+			reqLogger.Info("sriov boot configuration already applied, reporting the boot result")
+			reqDrain = false
+			reqReboot = false
+		} else {
+			reqDrain = reqDrain || systemdConfModified || !sriovResultExists
+			// require reboot if drain needed for systemd mode
+			reqReboot = reqReboot || reqDrain
+		}
 	}
 
 	reqLogger.V(0).Info("aggregated daemon node state requirement",
