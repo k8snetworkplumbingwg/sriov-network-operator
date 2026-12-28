@@ -441,7 +441,7 @@ func (n *network) DiscoverRDMASubsystem() (string, error) {
 
 func (n *network) SetRDMASubsystem(mode string) error {
 	log.Log.Info("SetRDMASubsystem(): Updating RDMA subsystem mode", "mode", mode)
-	path := filepath.Join(vars.FilesystemRoot, consts.Host, "etc", "modprobe.d", "sriov_network_operator_modules_config.conf")
+	path := utils.GetHostExtensionPath(filepath.Join("etc", "modprobe.d", "sriov_network_operator_modules_config.conf"))
 
 	if mode == "" {
 		err := os.Remove(path)

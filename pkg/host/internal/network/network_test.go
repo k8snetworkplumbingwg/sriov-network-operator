@@ -17,6 +17,7 @@ import (
 	netlinkMockPkg "github.com/k8snetworkplumbingwg/sriov-network-operator/pkg/host/internal/lib/netlink/mock"
 	"github.com/k8snetworkplumbingwg/sriov-network-operator/pkg/host/types"
 	utilsMockPkg "github.com/k8snetworkplumbingwg/sriov-network-operator/pkg/utils/mock"
+	"github.com/k8snetworkplumbingwg/sriov-network-operator/pkg/vars"
 	"github.com/k8snetworkplumbingwg/sriov-network-operator/test/util/fakefilesystem"
 	"github.com/k8snetworkplumbingwg/sriov-network-operator/test/util/helpers"
 )
@@ -461,6 +462,21 @@ var _ = Describe("Network", func() {
 			})
 			Expect(n.SetRDMASubsystem("exclusive")).NotTo(HaveOccurred())
 			helpers.GinkgoAssertFileContentsEquals("/host/etc/modprobe.d/sriov_network_operator_modules_config.conf", "# This file is managed by sriov-network-operator do not edit.\noptions ib_core netns_mode=0\n")
+		})
+
+		It("Should set RDMA Subsystem mode on the host when running in systemd mode", func() {
+			// The sriov-config systemd service runs the generic plugin directly
+			// on the host (InChroot), where the /host prefix must not be used.
+			helpers.GinkgoConfigureFakeFS(&fakefilesystem.FS{
+				Dirs: []string{"/etc/modprobe.d"},
+				Files: map[string][]byte{
+					"/etc/modprobe.d/sriov_network_operator_modules_config.conf": {},
+				},
+			})
+			vars.InChroot = true
+			DeferCleanup(func() { vars.InChroot = false })
+			Expect(n.SetRDMASubsystem("exclusive")).NotTo(HaveOccurred())
+			helpers.GinkgoAssertFileContentsEquals("/etc/modprobe.d/sriov_network_operator_modules_config.conf", "# This file is managed by sriov-network-operator do not edit.\noptions ib_core netns_mode=0\n")
 		})
 
 		It("should remove the ib_core file if the mode is empty", func() {
