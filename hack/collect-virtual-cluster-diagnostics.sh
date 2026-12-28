@@ -68,6 +68,12 @@ guest_commands="hostname; uptime; ip -br link; \
 lspci | grep -i -e ethernet -e mock; \
 systemctl status mock-smartnic-lab.service --no-pager; \
 journalctl -u mock-smartnic-lab.service --no-pager -n 200; \
+journalctl -u sriov-config.service --no-pager; \
+journalctl -u sriov-config-post-network.service --no-pager; \
+journalctl -u sriov-external-test-vfs.service --no-pager; \
+cat /var/lib/sriov/boot-debug.log; \
+cat /etc/sriov-operator/sriov-interface-result.yaml; \
+cat /etc/sriov-operator/sriov-interface-config.yaml; \
 devlink dev eswitch show; \
 ovs-vsctl --timeout=10 show; \
 ls /sys/kernel/iommu_groups/ 2>/dev/null | tr '\n' ' '; echo; \

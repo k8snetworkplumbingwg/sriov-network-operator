@@ -38,6 +38,9 @@ export SKIP_VAR_SET=""
 export OPERATOR_EXEC=kubectl
 export CLUSTER_TYPE=kubernetes
 export CLUSTER_HAS_EMULATED_PF=TRUE
+# sriov-network-config-daemon configuration mode: "daemon" (default) or "systemd"
+# to configure SR-IOV devices through the on-host systemd services.
+export CONFIGURATION_MODE=${CONFIGURATION_MODE:-daemon}
 
 if [ "$NUM_OF_WORKERS" -lt 2 ] || [ "$NUM_OF_WORKERS" -gt 256 ]; then
     echo "Number of workers must be between 2 and 256"
@@ -370,6 +373,35 @@ fi
 kubectl patch  -n ${MULTUS_NAMESPACE} ds/kube-multus-ds --type=json -p='[{"op": "replace", "path": "/spec/template/spec/initContainers/0/command", "value":["cp", "-f","/usr/src/multus-cni/bin/multus-shim", "/host/opt/cni/bin/multus-shim"]}]'
 
 kubectl create namespace container-registry
+
+# In systemd mode the sriov-config boot services only leave traces in the
+# volatile guest journal (the qemu console log rotates every boot), so persist
+# every boot's service output and result file for post-mortem analysis.
+function install_boot_debug_unit {
+  local vm=$1
+  kcli ssh "$vm" <<'UNIT'
+sudo su
+mkdir -p /var/lib/sriov
+cat > /etc/systemd/system/sriov-config-boot-debug.service <<'EOF'
+[Unit]
+Description=Persist sriov-config boot output for CI diagnostics
+After=sriov-config-post-network.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash -c '{ echo "===== boot $(date -u +%%Y-%%m-%%dT%%H:%%M:%%S%%z) ====="; journalctl -u sriov-config.service -u sriov-config-post-network.service -u sriov-external-test-vfs.service --no-pager -b; cat /etc/sriov-operator/sriov-interface-result.yaml 2>/dev/null; echo; cat /sys/bus/pci/devices/*/sriov_numvfs 2>/dev/null | tr "\n" " "; echo; } >> /var/lib/sriov/boot-debug.log'
+[Install]
+WantedBy=multi-user.target
+EOF
+ln -s /etc/systemd/system/sriov-config-boot-debug.service /etc/systemd/system/multi-user.target.wants/sriov-config-boot-debug.service
+UNIT
+}
+
+if [[ ${CONFIGURATION_MODE:-daemon} == systemd ]]; then
+  for ((num=0; num<NUM_OF_WORKERS; num++)); do
+    install_boot_debug_unit "$cluster_name-worker-$num"
+  done
+fi
 
 echo "## deploy internal registry"
 cat <<EOF | kubectl apply -f -

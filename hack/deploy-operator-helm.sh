@@ -22,7 +22,8 @@ HELM_VALUES_OPTS="\
   --set images.webhook=${SRIOV_NETWORK_WEBHOOK_IMAGE} \
   --set operator.admissionControllers.enabled=${ADMISSION_CONTROLLERS_ENABLED} \
   --set operator.admissionControllers.certificates.certManager.enabled=${ADMISSION_CONTROLLERS_CERTIFICATES_CERT_MANAGER_ENABLED} \
-  --set sriovOperatorConfig.deploy=true"
+  --set sriovOperatorConfig.deploy=true \
+  --set sriovOperatorConfig.configurationMode=${CONFIGURATION_MODE:-daemon}"
 
 PATH=$PATH:${root}/bin
 make helm
