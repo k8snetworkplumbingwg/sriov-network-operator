@@ -2,6 +2,9 @@
 set -xeo pipefail
 
 cluster_version=${CLUSTER_VERSION:-1.37.1}
+# Export the resolved pins so the diagnostics collector records the effective
+# values even when the environment only set some of them.
+export CLUSTER_VERSION
 cluster_name=${CLUSTER_NAME:-virtual}
 domain_name=$cluster_name.lab
 
@@ -16,11 +19,15 @@ source "$here/run-e2e-conformance-common"
 NUM_OF_WORKERS=${NUM_OF_WORKERS:-2}
 total_number_of_nodes=$((1 + NUM_OF_WORKERS))
 
-# Optional switchdev mock driver, installed from the repository's main branch.
+# Optional switchdev mock driver; MOCK_SMARTNIC_REF pins a commit (default: main).
 MOCK_SMARTNIC_REPO=${MOCK_SMARTNIC_REPO:-}
+MOCK_SMARTNIC_REF=${MOCK_SMARTNIC_REF:-}
 declare -A MOCK_SMARTNIC_BOOTS=()
 if [[ -n $MOCK_SMARTNIC_REPO ]]; then
   validate_mock_driver_repo "$MOCK_SMARTNIC_REPO"
+  validate_mock_driver_ref "$MOCK_SMARTNIC_REF"
+  # Record the resolved ref (default main) for the diagnostics collector.
+  export MOCK_SMARTNIC_REF="${MOCK_SMARTNIC_REF:-main}"
   export DEV_MODE=TRUE
 fi
 
@@ -62,9 +69,18 @@ function cleanup {
   sudo rm -f /etc/containers/registries.conf.d/003-${cluster_name}.conf
 }
 
+# Collect cluster, guest and hypervisor diagnostics into TEST_REPORT_PATH.
+# Safe to run at any point of the deployment and never fails.
+function cluster_info {
+  if [[ -v TEST_REPORT_PATH ]]; then
+    "${root}/hack/collect-virtual-cluster-diagnostics.sh"
+  fi
+}
+
 if [ -z $SKIP_DELETE ]; then
   trap cleanup EXIT
 fi
+trap cluster_info ERR
 
 kcli create network -c 192.168.124.0/24 k8s
 kcli create network -c 192.168.${virtual_router_id}.0/24 --nodhcp -i $cluster_name
@@ -258,16 +274,10 @@ systemctl enable --now load-br-netfilter
 
 systemctl restart NetworkManager
 
-echo 'GRUB_TIMEOUT=1
-GRUB_DISTRIBUTOR="$(sed 's, release .*$,,g' /etc/system-release)"
-GRUB_DEFAULT=saved
-GRUB_DISABLE_SUBMENU=true
-GRUB_TERMINAL_OUTPUT="console"
-GRUB_CMDLINE_LINUX="console=ttyS0,115200n8 no_timer_check intel_iommu=on iommu=pt net.ifnames=0 hugepagesz=2M hugepages=16 crashkernel=1G-4G:192M,4G-64G:256M,64G-:512M"
-GRUB_DISABLE_RECOVERY="true"
-GRUB_ENABLE_BLSCFG=true' > /etc/default/grub
-
-grub2-mkconfig -o /boot/grub2/grub.cfg
+# grub2-mkconfig does not update the BLS entries that actually boot the
+# kernel on current CentOS Stream 9 images, so update the default entry with
+# grubby (the same mechanism the operator's kargs.sh uses).
+grubby --update-kernel=DEFAULT --args='intel_iommu=on iommu=pt net.ifnames=0 hugepagesz=2M hugepages=16'
 
 EOF
 
@@ -320,12 +330,12 @@ PYXML
     sleep 5
   done
   $ready || { echo "Timed out waiting for $vm SSH" >&2; return 1; }
-  printf -v args '%q ' "$MOCK_SMARTNIC_REPO" "$mac" "$native_mac"
+  printf -v args '%q ' "$MOCK_SMARTNIC_REPO" "$mac" "$native_mac" "$MOCK_SMARTNIC_REF"
   {
     declare -f fetch_mock_driver_source
     cat <<'WORKER'
 set -Eeuo pipefail
-repo=$1 mac=$2 native_mac=$3
+repo=$1 mac=$2 native_mac=$3 ref=${4:-main}
 # Assert the regular-test filter refers to the attested native secondary PF.
 [[ $(cat /sys/class/net/sriovtest0/address) == "$native_mac" ]]
 [[ $(basename "$(readlink -f /sys/class/net/sriovtest0/device/driver)") == igb ]]
@@ -340,11 +350,11 @@ pf=$(basename "$(readlink -f "${names[0]}/device")")
 checkout=/var/tmp/switchdev-mock-driver
 [[ ! -e $checkout ]] || { echo "Refusing to overwrite $checkout" >&2; exit 1; }
 command -v git >/dev/null || dnf install -y git
-fetch_mock_driver_source "$repo" "$checkout"
+fetch_mock_driver_source "$repo" "$checkout" "$ref"
 git -C "$checkout" rev-parse HEAD
 "$checkout/scripts/setup-worker.sh" --pf "$pf" --emulated-pf
 WORKER
-  } | timeout 900 kcli ssh "$vm" "sudo --preserve-env=SSH_CONNECTION bash -s -- $args"
+  } | timeout 1800 kcli ssh "$vm" "sudo --preserve-env=SSH_CONNECTION bash -s -- $args"
 }
 
 if [[ -n $MOCK_SMARTNIC_REPO ]]; then
@@ -593,13 +603,6 @@ spec:
   secretName: metrics-exporter-cert
 EOF
 
-
-function cluster_info {
-  if [[ -v TEST_REPORT_PATH ]]; then
-    kubectl cluster-info dump --namespaces ${NAMESPACE},${MULTUS_NAMESPACE} --output-directory "${root}/${TEST_REPORT_PATH}/cluster-info"
-  fi
-}
-trap cluster_info ERR
 
 echo "## wait for sriov operator to be ready"
 hack/deploy-wait.sh
