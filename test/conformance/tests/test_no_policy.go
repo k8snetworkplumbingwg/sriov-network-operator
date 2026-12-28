@@ -108,7 +108,7 @@ var _ = Describe("[sriov] operator", Ordered, ContinueOnFailure, func() {
 					By("Restore DisableDrain to its initial value")
 					Eventually(func() error {
 						return cluster.SetDisableNodeDrainState(clients, operatorNamespace, initialDisableDrain)
-					}, 1*time.Minute, 5*time.Second).ShouldNot(HaveOccurred())
+					}, conditionWaitTimeout, 5*time.Second).ShouldNot(HaveOccurred())
 				})
 
 				By("Set operator LogLevel to 2")
@@ -118,7 +118,7 @@ var _ = Describe("[sriov] operator", Ordered, ContinueOnFailure, func() {
 				since := time.Now().Add(-10 * time.Second)
 				Eventually(func() error {
 					return cluster.SetDisableNodeDrainState(clients, operatorNamespace, !initialDisableDrain)
-				}, 1*time.Minute, 5*time.Second).ShouldNot(HaveOccurred())
+				}, conditionWaitTimeout, 5*time.Second).ShouldNot(HaveOccurred())
 
 				By("Assert logs contains verbose output")
 				Eventually(func(g Gomega) {
@@ -144,7 +144,7 @@ var _ = Describe("[sriov] operator", Ordered, ContinueOnFailure, func() {
 				since = time.Now().Add(-10 * time.Second)
 				Eventually(func() error {
 					return cluster.SetDisableNodeDrainState(clients, operatorNamespace, initialDisableDrain)
-				}, 1*time.Minute, 5*time.Second).ShouldNot(HaveOccurred())
+				}, conditionWaitTimeout, 5*time.Second).ShouldNot(HaveOccurred())
 
 				By("Assert logs contains less operator activity")
 				Eventually(func(g Gomega) {
