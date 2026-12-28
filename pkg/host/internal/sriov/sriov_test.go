@@ -364,6 +364,37 @@ var _ = Describe("SRIOV", func() {
 			Expect(err).To(MatchError(ContainSubstring("context canceled")), "expected retry wait to observe context cancellation")
 			Expect(driver).To(BeEmpty(), "expected no VF driver after context cancellation")
 		})
+
+		It("reads the VF only once when the shared discovery budget is already exhausted", func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Nanosecond)
+			defer cancel()
+			<-ctx.Done()
+			dputilsLibMock.EXPECT().GetDriverName("0000:d8:00.2").Return("", nil).Times(1)
+
+			driver, err := s.(*sriov).getVfDriverNameWithRetry(ctx, "0000:d8:00.2", vfDriverReadAttempts, vfDriverReadInterval)
+
+			Expect(err).To(MatchError(ContainSubstring("deadline exceeded")), "expected retry wait to observe the exhausted budget")
+			Expect(driver).To(BeEmpty(), "expected no VF driver when the budget is exhausted")
+		})
+
+		It("recovers when the driver comes back late in the retry window", func() {
+			gomock.InOrder(
+				dputilsLibMock.EXPECT().GetDriverName("0000:d8:00.2").Return("", nil).Times(vfDriverReadAttempts-1),
+				dputilsLibMock.EXPECT().GetDriverName("0000:d8:00.2").Return("mlx5_core", nil),
+			)
+
+			driver, err := s.(*sriov).getVfDriverNameWithRetry(context.Background(), "0000:d8:00.2", vfDriverReadAttempts, 0)
+
+			Expect(err).NotTo(HaveOccurred(), "expected recovery when the driver is bound on the last attempt")
+			Expect(driver).To(Equal("mlx5_core"), "expected the driver bound on the last attempt to be reported")
+		})
+
+		It("waits about 10 seconds per VF within a 30 seconds discovery budget", func() {
+			Expect(time.Duration(vfDriverReadAttempts-1)*vfDriverReadInterval).To(BeNumerically(">=", 10*time.Second),
+				"expected the VF driver retry window to be at least 10 seconds")
+			Expect(vfDriverReadBudget).To(Equal(30*time.Second),
+				"expected the shared discovery budget to be 30 seconds")
+		})
 	})
 
 	Context("SetSriovNumVfs", func() {
