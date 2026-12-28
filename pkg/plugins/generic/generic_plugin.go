@@ -121,8 +121,8 @@ func NewGenericPlugin(helpers helper.HostHelpersInterface, options ...Option) (p
 		consts.KernelArgPciRealloc:    helpers.IsKernelArgsSet(kargs, consts.KernelArgPciRealloc),
 		consts.KernelArgIntelIommu:    helpers.IsKernelArgsSet(kargs, consts.KernelArgIntelIommu),
 		consts.KernelArgIommuPt:       helpers.IsKernelArgsSet(kargs, consts.KernelArgIommuPt),
-		consts.KernelArgRdmaShared:    false,
-		consts.KernelArgRdmaExclusive: false,
+		consts.KernelArgRdmaShared:    helpers.IsKernelArgsSet(kargs, consts.KernelArgRdmaShared),
+		consts.KernelArgRdmaExclusive: helpers.IsKernelArgsSet(kargs, consts.KernelArgRdmaExclusive),
 	}
 
 	return &GenericPlugin{
@@ -465,8 +465,8 @@ func (p *GenericPlugin) addVfioDesiredKernelArg(state *sriovnetworkv1.SriovNetwo
 
 func (p *GenericPlugin) configRdmaKernelArg(state *sriovnetworkv1.SriovNetworkNodeState) error {
 	if state.Spec.System.RdmaMode == "" {
-		p.disableDesiredKernelArgs(consts.KernelArgRdmaExclusive)
-		p.disableDesiredKernelArgs(consts.KernelArgRdmaShared)
+		delete(p.DesiredKernelArgs, consts.KernelArgRdmaExclusive)
+		delete(p.DesiredKernelArgs, consts.KernelArgRdmaShared)
 	} else if state.Spec.System.RdmaMode == "shared" {
 		p.enableDesiredKernelArgs(consts.KernelArgRdmaShared)
 		p.disableDesiredKernelArgs(consts.KernelArgRdmaExclusive)
