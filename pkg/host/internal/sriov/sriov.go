@@ -35,9 +35,20 @@ const (
 
 	// vfDriverReadAttempts and vfDriverReadInterval bound how long discovery
 	// re-reads a VF's bound driver before reporting it as driverless. VFs can
-	// be briefly unbound during normal lifecycle events such as driver rebinds.
-	vfDriverReadAttempts = 5
+	// be briefly unbound during normal lifecycle events such as driver rebinds
+	// (for example ib-sriov-cni unbinds and rebinds a VF on every pod ADD/DEL,
+	// which leaves the VF without a driver for roughly a second, or longer when
+	// several VFs of a pod are rebound one after another).
+	// 51 attempts with a 200ms interval give a window of about 10 seconds per VF.
+	vfDriverReadAttempts = 51
 	vfDriverReadInterval = 200 * time.Millisecond
+
+	// vfDriverReadBudget caps the total time one DiscoverSriovDevices() call can
+	// spend waiting for VF drivers to reappear. VFs of a single PF are read in
+	// parallel, but PFs are walked sequentially, so without a shared cap a node
+	// with driverless VFs on many PFs would wait the full window once per PF.
+	// Once the budget is exhausted the remaining VFs are read only once.
+	vfDriverReadBudget = 30 * time.Second
 )
 
 type interfaceToConfigure struct {
@@ -326,6 +337,10 @@ func (s *sriov) DiscoverSriovDevices(storeManager store.ManagerInterface) ([]sri
 		return nil, fmt.Errorf("DiscoverSriovDevices(): could not retrieve PCI devices")
 	}
 
+	// shared by all the PFs of this discovery, see vfDriverReadBudget
+	discoveryCtx, cancel := context.WithTimeout(context.Background(), vfDriverReadBudget)
+	defer cancel()
+
 	for _, device := range devices {
 		devClass, err := getDeviceClass(device)
 		if err != nil {
@@ -416,7 +431,7 @@ func (s *sriov) DiscoverSriovDevices(storeManager store.ManagerInterface) ([]sri
 				for _, pfVf := range link.Attrs().Vfs {
 					pfVfsByID[pfVf.ID] = pfVf
 				}
-				iface.VFs = append(iface.VFs, s.getVfInfos(context.Background(), vfs, pfNetName, iface.EswitchMode, devices, pfVfsByID)...)
+				iface.VFs = append(iface.VFs, s.getVfInfos(discoveryCtx, vfs, pfNetName, iface.EswitchMode, devices, pfVfsByID)...)
 			}
 		}
 		pfList = append(pfList, iface)
