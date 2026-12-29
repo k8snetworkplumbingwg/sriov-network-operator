@@ -161,22 +161,23 @@ func (r *genericNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return reconcile.Result{}, err
 	}
 	if lnns, ok := instance.GetAnnotations()[sriovnetworkv1.LASTNETWORKNAMESPACE]; ok && netAttDef.GetNamespace() != lnns {
-		err = r.Delete(ctx, &netattdefv1.NetworkAttachmentDefinition{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      instance.GetName(),
-				Namespace: lnns,
-			},
-		})
-		if err != nil {
-			if !errors.IsNotFound(err) {
-				reqLogger.Error(err, "Couldn't delete NetworkAttachmentDefinition CR", "Namespace", lnns, "Name", instance.GetName())
-				return reconcile.Result{}, err
+		if lnns != "" {
+			err = r.Delete(ctx, &netattdefv1.NetworkAttachmentDefinition{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      instance.GetName(),
+					Namespace: lnns,
+				},
+			})
+			if err != nil {
+				if !errors.IsNotFound(err) {
+					reqLogger.Error(err, "Couldn't delete NetworkAttachmentDefinition CR", "Namespace", lnns, "Name", instance.GetName())
+					return reconcile.Result{}, err
+				}
+				reqLogger.Info("Old NetworkAttachmentDefinition not found, skipping deletion", "Namespace", lnns, "Name", instance.GetName())
 			}
-			reqLogger.Info("Old NetworkAttachmentDefinition not found, skipping deletion", "Namespace", lnns, "Name", instance.GetName())
 		}
-		// Clear the stale annotation so we don't retry deletion.
-		// It will be re-set at creation time (L192).
-		if err := utils.AnnotateObject(ctx, instance, sriovnetworkv1.LASTNETWORKNAMESPACE, "", r.Client); err != nil {
+		// Remove the key so a later reconcile cannot treat an empty namespace as a stale NAD location.
+		if err := utils.RemoveAnnotationFromObject(ctx, instance, sriovnetworkv1.LASTNETWORKNAMESPACE, r.Client); err != nil {
 			reqLogger.Error(err, "Couldn't clear LASTNETWORKNAMESPACE annotation", "Name", instance.GetName())
 			return reconcile.Result{}, err
 		}
