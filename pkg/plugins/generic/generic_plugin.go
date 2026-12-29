@@ -145,7 +145,10 @@ func (p *GenericPlugin) OnNodeStateChange(new *sriovnetworkv1.SriovNetworkNodeSt
 	log.Log.Info("generic plugin OnNodeStateChange()")
 	p.DesireState = new
 
-	needDrain = p.needDrainNode(new.Spec, new.Status)
+	needDrain, err = p.needDrainNode(new.Spec, new.Status)
+	if err != nil {
+		return needDrain, needReboot, err
+	}
 	needReboot, err = p.needRebootNode(new)
 	if err != nil {
 		return needDrain, needReboot, err
@@ -365,23 +368,27 @@ func (p *GenericPlugin) syncDesiredKernelArgs() (bool, error) {
 	return needReboot, nil
 }
 
-func (p *GenericPlugin) needDrainNode(desired sriovnetworkv1.SriovNetworkNodeStateSpec, current sriovnetworkv1.SriovNetworkNodeStateStatus) bool {
+func (p *GenericPlugin) needDrainNode(desired sriovnetworkv1.SriovNetworkNodeStateSpec, current sriovnetworkv1.SriovNetworkNodeStateStatus) (bool, error) {
 	log.Log.V(2).Info("generic plugin needDrainNode()", "current", current, "desired", desired)
 
-	if p.needToUpdateVFs(desired, current) {
-		return true
+	needDrain, err := p.needToUpdateVFs(desired, current)
+	if err != nil {
+		return false, err
+	}
+	if needDrain {
+		return true, nil
 	}
 
 	if p.shouldConfigureBridges() {
 		if sriovnetworkv1.NeedToUpdateBridges(&desired.Bridges, &current.Bridges) {
 			log.Log.V(2).Info("generic plugin needDrainNode(): need drain since bridge configuration needs to be updated")
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
-func (p *GenericPlugin) needToUpdateVFs(desired sriovnetworkv1.SriovNetworkNodeStateSpec, current sriovnetworkv1.SriovNetworkNodeStateStatus) bool {
+func (p *GenericPlugin) needToUpdateVFs(desired sriovnetworkv1.SriovNetworkNodeStateSpec, current sriovnetworkv1.SriovNetworkNodeStateStatus) (bool, error) {
 	for _, ifaceStatus := range current.Interfaces {
 		configured := false
 		for _, iface := range desired.Interfaces {
@@ -395,7 +402,16 @@ func (p *GenericPlugin) needToUpdateVFs(desired sriovnetworkv1.SriovNetworkNodeS
 				if sriovnetworkv1.NeedToUpdateSriov(&iface, &ifaceStatus) {
 					log.Log.V(2).Info("generic plugin needToUpdateVFs(): need drain, for PCI address request update",
 						"address", iface.PciAddress)
-					return true
+					return true, nil
+				}
+				excludeTopologyDrain, err := p.excludeTopologyNeedsDrain(&iface)
+				if err != nil {
+					return false, err
+				}
+				if excludeTopologyDrain {
+					log.Log.V(2).Info("generic plugin needToUpdateVFs(): need drain, excludeTopology changed",
+						"address", iface.PciAddress)
+					return true, nil
 				}
 				log.Log.V(2).Info("generic plugin needToUpdateVFs(): no need drain,for PCI address",
 					"address", iface.PciAddress, "expected-vfs", iface.NumVfs, "current-vfs", ifaceStatus.NumVfs)
@@ -426,10 +442,84 @@ func (p *GenericPlugin) needToUpdateVFs(desired sriovnetworkv1.SriovNetworkNodeS
 
 			log.Log.V(2).Info("generic plugin needToUpdateVFs(): need drain since interface needs to be reset",
 				"interface", ifaceStatus)
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
+}
+
+// excludeTopologyNeedsDrain reports whether the desired VF groups request a
+// different excludeTopology value than the one recorded as last applied for
+// this PF. excludeTopology only affects the device-plugin configuration,
+// which is consumed when a pod allocates a VF, so a change requires evicting
+// pods that already hold VFs from the affected resource (partial node drain).
+// The applied value is read from the PF status file persisted by the config
+// daemon (/etc/sriov-operator/pci/<pci-address>).
+//
+// An applied group record with a nil ExcludeTopology predates this field:
+// the value actually in effect is unknown. Assume it matches the desired
+// value and backfill the record instead of draining, so upgrading the
+// operator does not trigger a false drain for policies that already ran with
+// a given excludeTopology value. After the backfill, later policy changes
+// are detected and drained as usual.
+func (p *GenericPlugin) excludeTopologyNeedsDrain(iface *sriovnetworkv1.Interface) (bool, error) {
+	if len(iface.VfGroups) == 0 {
+		return false, nil
+	}
+	pfStatus, exist, err := p.helpers.LoadPfsStatus(iface.PciAddress)
+	if err != nil {
+		log.Log.Error(err, "excludeTopologyNeedsDrain(): failed to load applied PF status",
+			"address", iface.PciAddress)
+		return false, err
+	}
+	if !exist {
+		// No recorded applied state (first application of this PF): the
+		// device plugin will start with the current config, there are no
+		// in-flight allocations configured under a previous value.
+		return false, nil
+	}
+
+	needBackfill := false
+	for i := range pfStatus.VfGroups {
+		appliedGr := &pfStatus.VfGroups[i]
+		var desiredGr *sriovnetworkv1.VfGroup
+		for j := range iface.VfGroups {
+			if iface.VfGroups[j].ResourceName == appliedGr.ResourceName {
+				desiredGr = &iface.VfGroups[j]
+				break
+			}
+		}
+		if desiredGr == nil || desiredGr.ExcludeTopology == nil {
+			// The resource is not currently desired, or the desired spec
+			// predates the field (rendered by an older operator): nothing
+			// to compare yet.
+			continue
+		}
+		if appliedGr.ExcludeTopology == nil {
+			// Legacy record: the applied value is unknown. Assume it matches
+			// the desired value and backfill the record.
+			log.Log.Info("excludeTopologyNeedsDrain(): backfilling excludeTopology in legacy applied PF status",
+				"address", iface.PciAddress, "resource", appliedGr.ResourceName,
+				"value", *desiredGr.ExcludeTopology)
+			appliedGr.ExcludeTopology = desiredGr.ExcludeTopology
+			needBackfill = true
+			continue
+		}
+		if *appliedGr.ExcludeTopology != *desiredGr.ExcludeTopology {
+			log.Log.Info("excludeTopologyNeedsDrain(): excludeTopology changed for resource",
+				"address", iface.PciAddress, "resource", appliedGr.ResourceName,
+				"desired", *desiredGr.ExcludeTopology, "applied", *appliedGr.ExcludeTopology)
+			return true, nil
+		}
+	}
+	if needBackfill {
+		if err := p.helpers.SaveLastPfAppliedStatus(pfStatus); err != nil {
+			log.Log.Error(err, "excludeTopologyNeedsDrain(): failed to backfill applied PF status",
+				"address", iface.PciAddress)
+			return false, err
+		}
+	}
+	return false, nil
 }
 
 func (p *GenericPlugin) shouldConfigureBridges() bool {
