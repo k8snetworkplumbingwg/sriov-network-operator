@@ -41,6 +41,9 @@ type SriovConfig struct {
 	PlatformType          consts.PlatformTypes                     `yaml:"platformType"`
 	ManageSoftwareBridges bool                                     `yaml:"manageSoftwareBridges"`
 	OVSDBSocketPath       string                                   `yaml:"ovsdbSocketPath"`
+	// SkipKernelArgsConfiguration reflects the skipKernelArgsConfiguration feature gate.
+	// omitempty keeps the file content unchanged for nodes where the gate is disabled.
+	SkipKernelArgsConfiguration bool `yaml:"skipKernelArgsConfiguration,omitempty"`
 }
 
 // SriovResult: Contains the result from the sriov-config service trying to apply the requested policies

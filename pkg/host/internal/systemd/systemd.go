@@ -61,6 +61,8 @@ func (s *systemd) WriteConfFile(newState *sriovnetworkv1.SriovNetworkNodeState) 
 		PlatformType:          vars.PlatformType,
 		ManageSoftwareBridges: vars.ManageSoftwareBridges,
 		OVSDBSocketPath:       vars.OVSDBSocketPath,
+
+		SkipKernelArgsConfiguration: vars.FeatureGate.IsEnabled(consts.SkipKernelArgsConfigurationFeatureGate),
 	}
 
 	_, err := os.Stat(utils.GetHostExtensionPath(consts.SriovSystemdConfigPath))

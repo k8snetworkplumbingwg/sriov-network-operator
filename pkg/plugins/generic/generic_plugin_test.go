@@ -1,6 +1,7 @@
 package generic
 
 import (
+	"syscall"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -926,6 +927,52 @@ var _ = Describe("Generic plugin", func() {
 				changed, err := genericPlugin.CheckStatusChanges(vfioNetworkNodeState)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(changed).To(BeTrue())
+			})
+
+			Context("with skipKernelArgsConfiguration feature gate enabled", func() {
+				BeforeEach(func() {
+					vars.FeatureGate.Set(map[string]bool{consts.SkipKernelArgsConfigurationFeatureGate: true})
+					DeferCleanup(func() { vars.FeatureGate.Set(nil) })
+				})
+
+				It("should not request reboot and should not report kernel args changes", func() {
+					hostHelper.EXPECT().GetCPUVendor().Return(hostTypes.CPUVendorIntel, nil).AnyTimes()
+
+					_, needReboot, err := genericPlugin.OnNodeStateChange(vfioNetworkNodeState)
+					Expect(err).ToNot(HaveOccurred())
+					Expect(needReboot).To(BeFalse())
+
+					// desired kernel args are still calculated
+					Expect(genericPlugin.(*GenericPlugin).DesiredKernelArgs[consts.KernelArgIntelIommu]).To(BeTrue())
+					Expect(genericPlugin.(*GenericPlugin).DesiredKernelArgs[consts.KernelArgIommuPt]).To(BeTrue())
+
+					shouldUpdate, err := genericPlugin.(*GenericPlugin).shouldUpdateKernelArgs()
+					Expect(err).ToNot(HaveOccurred())
+					Expect(shouldUpdate).To(BeFalse())
+				})
+
+				It("should report the mismatching kernel args", func() {
+					hostHelper.EXPECT().GetCPUVendor().Return(hostTypes.CPUVendorIntel, nil)
+					genericPlugin.(*GenericPlugin).addVfioDesiredKernelArg(vfioNetworkNodeState)
+
+					mismatches, err := genericPlugin.(*GenericPlugin).kernelArgsMismatches()
+					Expect(err).ToNot(HaveOccurred())
+					Expect(mismatches).To(Equal(map[string]bool{
+						consts.KernelArgIntelIommu: true,
+						consts.KernelArgIommuPt:    true,
+					}))
+					Expect(genericPlugin.(*GenericPlugin).warnOnKernelArgsMismatch()).To(Succeed())
+				})
+
+				It("should not enable pci=realloc on ENOMEM", func() {
+					hostHelper.EXPECT().Chroot(gomock.Any()).Return(func() {}, nil).AnyTimes()
+					hostHelper.EXPECT().ConfigSriovInterfaces(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+						Return(syscall.ENOMEM)
+					genericPlugin.(*GenericPlugin).DesireState = &sriovnetworkv1.SriovNetworkNodeState{}
+
+					Expect(genericPlugin.Apply()).To(MatchError(syscall.ENOMEM))
+					Expect(genericPlugin.(*GenericPlugin).DesiredKernelArgs[consts.KernelArgPciRealloc]).To(BeFalse())
+				})
 			})
 
 			It("should set the correct kernel args on AMD CPUs", func() {
