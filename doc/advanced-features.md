@@ -220,6 +220,32 @@ If the Kubernetes **DRAExtendedResource** feature gate is enabled on the cluster
 
 **Requirements**: Kubernetes **1.34+** with DRA (`resource.k8s.io` APIs); **Multus CNI** with DRA integration; container runtime with **CDI** support (NRI is not required in MULTUS mode); **`dra-driver-sriov`** image configured (e.g. `images.sriovDraDriver` in Helm). The operator does not enforce cluster version or runtime capabilities. See [DRA integration design](design/DRA-integration.md#dependencies) for prerequisites, upstream Multus/driver changes, and constraints.
 
+#### 7. Skip Kernel Args Configuration (`skipKernelArgsConfiguration`)
+
+**Description**: Prevents the operator from modifying kernel arguments on the nodes. The generic plugin no longer edits the boot configuration for `pci=realloc`, `intel_iommu=on`, `iommu=pt`, `ib_core.netns_mode=0` and `ib_core.netns_mode=1`, and doesn't request a node reboot for them. Instead, a warning is logged when the arguments in `/proc/cmdline` don't match the ones the operator would configure.
+
+**Default**: Disabled (operator manages kernel arguments)
+
+**Use Case**: Nodes whose kernel command line is managed externally (e.g. PXE/TFTP boot, image-based provisioning) where changes made by the operator would be lost or conflict with the provisioning system.
+
+```yaml
+apiVersion: sriovnetwork.openshift.io/v1
+kind: SriovOperatorConfig
+metadata:
+  name: default
+  namespace: sriov-network-operator
+spec:
+  featureGates:
+    skipKernelArgsConfiguration: true
+```
+
+**When enabled**:
+- No kernel argument is added to or removed from the host boot configuration, and no reboot is requested because of kernel arguments.
+- A `WARNING` is logged by the config daemon for every required argument that is missing (or present but not desired) in `/proc/cmdline`.
+- If VF creation fails with "cannot allocate memory", `pci=realloc` is not enabled automatically; a warning is logged instead.
+- In systemd configuration mode the gate state is saved in the host sriov config file (`skipKernelArgsConfiguration`), so the boot-time `sriov-config` service honours it too. Changing the gate rewrites that file, which is handled like any other configuration change.
+- Kernel arguments must be configured manually. Note that `pci=realloc=off` is not recognized as `pci=realloc`.
+
 ### Feature Gate Best Practices
 
 1. **Test in Development**: Always test feature gates in non-production environments

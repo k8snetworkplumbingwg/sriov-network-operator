@@ -233,6 +233,10 @@ const (
 	// DynamicResourceAllocationFeatureGate: enables DRA driver instead of device plugin
 	DynamicResourceAllocationFeatureGate = "dynamicResourceAllocation"
 
+	// SkipKernelArgsConfigurationFeatureGate: the operator doesn't modify kernel arguments (/proc/cmdline) and
+	// doesn't request a reboot for them, it only logs a warning when the current kernel arguments differ from the desired ones
+	SkipKernelArgsConfigurationFeatureGate = "skipKernelArgsConfiguration"
+
 	// The path to the file on the host filesystem that contains the IB GUID distribution for IB VFs
 	InfinibandGUIDConfigFilePath = SriovConfBasePath + "/infiniband/guids"
 )

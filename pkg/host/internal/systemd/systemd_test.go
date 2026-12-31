@@ -199,6 +199,44 @@ lastSyncError: ""`)
 			Expect(err).ToNot(HaveOccurred())
 		})
 
+		It("should not write skipKernelArgsConfiguration when the feature gate is disabled", func() {
+			vars.FeatureGate.Set(nil)
+
+			_, err := s.WriteConfFile(testNodeStateData)
+			Expect(err).ToNot(HaveOccurred())
+
+			raw, err := os.ReadFile(utils.GetHostExtensionPath(consts.SriovSystemdConfigPath))
+			Expect(err).ToNot(HaveOccurred())
+			Expect(string(raw)).ToNot(ContainSubstring("skipKernelArgsConfiguration"))
+
+			content, err := s.ReadConfFile()
+			Expect(err).ToNot(HaveOccurred())
+			Expect(content.SkipKernelArgsConfiguration).To(BeFalse())
+		})
+
+		It("should persist the skipKernelArgsConfiguration feature gate state", func() {
+			vars.FeatureGate.Set(map[string]bool{consts.SkipKernelArgsConfigurationFeatureGate: true})
+			DeferCleanup(func() { vars.FeatureGate.Set(nil) })
+
+			updated, err := s.WriteConfFile(testNodeStateData)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(updated).To(BeTrue())
+
+			content, err := s.ReadConfFile()
+			Expect(err).ToNot(HaveOccurred())
+			Expect(content.SkipKernelArgsConfiguration).To(BeTrue())
+
+			// changing the gate state must be detected as a configuration change
+			vars.FeatureGate.Set(nil)
+			updated, err = s.WriteConfFile(testNodeStateData)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(updated).To(BeTrue())
+
+			content, err = s.ReadConfFile()
+			Expect(err).ToNot(HaveOccurred())
+			Expect(content.SkipKernelArgsConfiguration).To(BeFalse())
+		})
+
 		It("should update the existing config file", func() {
 			emptyTestNodeStateData := &sriovnetworkv1.SriovNetworkNodeState{
 				Spec: sriovnetworkv1.SriovNetworkNodeStateSpec{},

@@ -139,6 +139,10 @@ func runServiceCmd(cmd *cobra.Command, args []string) error {
 	vars.DevMode = sc.sriovConfig.UnsupportedNics
 	vars.ManageSoftwareBridges = sc.sriovConfig.ManageSoftwareBridges
 	vars.OVSDBSocketPath = sc.sriovConfig.OVSDBSocketPath
+	// the service doesn't have access to the SriovOperatorConfig, restore the feature gates from the saved configuration
+	vars.FeatureGate.Set(map[string]bool{
+		consts.SkipKernelArgsConfigurationFeatureGate: sc.sriovConfig.SkipKernelArgsConfiguration,
+	})
 
 	if err := sc.initSupportedNics(); err != nil {
 		return sc.updateSriovResultErr(phaseArg, fmt.Errorf("failed to initialize list of supported NIC ids: %v", err))
